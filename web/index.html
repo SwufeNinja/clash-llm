@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clash 实时分流监控台</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("clash-monitor-theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v18" />
+            <path d="M5.6 5.6l12.8 12.8" />
+            <path d="M3 12h18" />
+            <path d="M18.4 5.6L5.6 18.4" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Clash 实时分流监控台</h1>
+          <div class="subtitle">
+            <span class="status-inline">
+              <span id="pipeStatusDot" class="dot dot-warn"></span>
+              <span id="mihomoVersion">连接 Mihomo 管道中...</span>
+            </span>
+            <span class="sep" aria-hidden="true">/</span>
+            <span id="modeBadge" class="tag tag-neutral">模式: --</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnTheme" class="btn btn-icon" type="button" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2" /><path d="M12 20v2" />
+            <path d="M4.93 4.93l1.41 1.41" /><path d="M17.66 17.66l1.41 1.41" />
+            <path d="M2 12h2" /><path d="M20 12h2" />
+            <path d="M6.34 17.66l-1.41 1.41" /><path d="M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+
+        <button id="btnPause" class="btn btn-secondary" type="button">
+          <span id="livePulse" class="live-dot"></span>
+          <span id="btnPauseLabel">暂停刷新</span>
+        </button>
+
+        <button id="btnProbe" class="btn btn-primary" type="button">
+          <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+          </svg>
+          <span id="btnProbeLabel">一键分流体检</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Reload Warning Banner -->
+    <div id="reloadBanner" class="banner banner-warn hidden" role="status">
+      <div class="banner-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <line x1="12" y1="9" x2="12" y2="13" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      </div>
+      <div class="banner-body">
+        <strong>检测到扩展脚本已更新，尚未重载生效：</strong>
+        脚本修改时间 <code id="bannerScriptTime">--</code> 晚于运行配置 <code id="bannerGenTime">--</code>。
+        请在 Clash Verge → <strong>订阅</strong> 中点击刷新/重载（或打开扩展脚本点一次保存），新增白名单规则将立即生效。
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <section class="kpi-grid">
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">实时速率</span>
+          <span class="kpi-hint">↓ 下载 / ↑ 上传</span>
+        </div>
+        <div class="kpi-value-row">
+          <span id="downSpeed" class="kpi-main text-sage">0 B/s</span>
+          <span id="upSpeed" class="kpi-sub-pill text-terracotta">↑ 0 B/s</span>
+        </div>
+        <div class="kpi-foot">
+          <span>累计下载 <strong id="totalDown">0 B</strong></span>
+          <span class="foot-sep">·</span>
+          <span>上传 <strong id="totalUp">0 B</strong></span>
+        </div>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">活跃连接分流</span>
+          <span id="ratioPercentLabel" class="kpi-hint">代理 0%</span>
+        </div>
+        <div class="kpi-value-row">
+          <span id="connTotal" class="kpi-main">0</span>
+          <span class="kpi-badges">
+            <span class="badge badge-proxy">代理 <b id="connProxy">0</b></span>
+            <span class="badge badge-direct">原生 <b id="connDirect">0</b></span>
+          </span>
+        </div>
+        <div class="ratio-bar" aria-label="代理与原生连接占比">
+          <div id="ratioProxy" class="ratio-fill-proxy" style="width: 50%"></div>
+          <div id="ratioDirect" class="ratio-fill-direct" style="width: 50%"></div>
+        </div>
+        <div class="kpi-foot">
+          <span>代理 <strong id="proxyTraffic">0 B</strong></span>
+          <span class="foot-sep">·</span>
+          <span>原生 <strong id="directTraffic">0 B</strong></span>
+        </div>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">TUN 与系统接管</span>
+          <span class="kpi-hint">本机路由状态</span>
+        </div>
+        <div class="kpi-status-list">
+          <div class="status-item">
+            <span class="status-label">TUN 虚拟网卡</span>
+            <span id="tunBadge" class="badge badge-neutral">检测中</span>
+          </div>
+          <div class="status-item">
+            <span class="status-label">Windows 系统代理</span>
+            <span id="sysProxyBadge" class="badge badge-neutral">检测中</span>
+          </div>
+        </div>
+        <div class="kpi-foot">
+          <span>内核内存 <strong id="coreMemory">--</strong></span>
+          <span class="foot-sep">·</span>
+          <span>规则 <strong id="activeRuleCount">--</strong> 条</span>
+        </div>
+      </article>
+
+      <article class="card kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">当前出口节点</span>
+          <span class="kpi-hint">🔰 选择节点</span>
+        </div>
+        <div id="currentNode" class="kpi-node" title="--">--</div>
+        <div class="kpi-foot node-foot">
+          <span>延迟 <strong id="currentNodeDelay">--</strong></span>
+          <button id="btnTestCurrent" class="btn-link" type="button">立即测速</button>
+        </div>
+      </article>
+    </section>
+
+    <!-- Chart + Split Probe Panel -->
+    <section class="mid-grid">
+      <article class="card chart-card">
+        <div class="card-header">
+          <div>
+            <h2>实时速率趋势</h2>
+            <span class="card-sub">最近 60 秒网络吞吐</span>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><i class="swatch swatch-down"></i>下载</span>
+            <span class="legend-item"><i class="swatch swatch-up"></i>上传</span>
+            <span class="chart-peak" id="chartMaxLabel">峰值 0 B/s</span>
+          </div>
+        </div>
+        <div class="chart-wrap" id="chartWrap">
+          <svg id="speedChart" viewBox="0 0 640 170" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="gradDown" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--chart-down)" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="var(--chart-down)" stop-opacity="0.01" />
+              </linearGradient>
+              <linearGradient id="gradUp" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--chart-up)" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="var(--chart-up)" stop-opacity="0.01" />
+              </linearGradient>
+            </defs>
+            <g class="grid-lines">
+              <line x1="0" y1="28" x2="640" y2="28" />
+              <line x1="0" y1="92" x2="640" y2="92" />
+              <line x1="0" y1="156" x2="640" y2="156" />
+            </g>
+            <path id="areaDown" fill="url(#gradDown)" d="" />
+            <path id="areaUp" fill="url(#gradUp)" d="" />
+            <path id="lineDown" fill="none" stroke="var(--chart-down)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="" />
+            <path id="lineUp" fill="none" stroke="var(--chart-up)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="" />
+            <line id="chartHoverLine" class="chart-hover-line hidden" x1="0" y1="16" x2="0" y2="156" />
+            <circle id="chartDotDown" class="chart-dot-down hidden" cx="0" cy="0" r="4" />
+            <circle id="chartDotUp" class="chart-dot-up hidden" cx="0" cy="0" r="3.5" />
+          </svg>
+          <div id="chartTooltip" class="chart-tooltip hidden"></div>
+          <div class="chart-axis-x">
+            <span>-60s</span>
+            <span>-30s</span>
+            <span>现在</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="card probe-card">
+        <div class="card-header">
+          <div>
+            <h2>分流实测与后台进程</h2>
+            <span class="card-sub">直连原生与代理出口连通性</span>
+          </div>
+          <span id="probeTime" class="muted">未体检</span>
+        </div>
+
+        <div class="probe-list">
+          <div class="probe-row">
+            <span class="probe-name">原生出口 <span class="mono-subtle">myip.ipip.net</span></span>
+            <span id="probeNative" class="probe-val muted">点击「一键分流体检」检测</span>
+          </div>
+          <div class="probe-row">
+            <span class="probe-name">Google 连通性 <span class="mono-subtle">代理</span></span>
+            <span id="probeGoogle" class="probe-val muted">--</span>
+          </div>
+          <div class="probe-row">
+            <span class="probe-name">GitHub 连通性 <span class="mono-subtle">代理</span></span>
+            <span id="probeGithub" class="probe-val muted">--</span>
+          </div>
+        </div>
+
+        <div class="section-divider"></div>
+        <div class="proc-pills-label">核心运行状态</div>
+        <div class="proc-pills" id="procPills"></div>
+      </article>
+    </section>
+
+    <!-- Main Tabbed Panel -->
+    <section class="card main-panel">
+      <div class="tabs-bar">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="connections" type="button" role="tab" aria-selected="true">
+            实时连接 <span id="tabCountConn" class="tab-count">0</span>
+          </button>
+          <button class="tab" data-tab="processes" type="button" role="tab" aria-selected="false">
+            按程序汇总 <span id="tabCountProc" class="tab-count">0</span>
+          </button>
+          <button class="tab" data-tab="nodes" type="button" role="tab" aria-selected="false">
+            节点切换与测速 <span id="tabCountNodes" class="tab-count">0</span>
+          </button>
+          <button class="tab" data-tab="rules" type="button" role="tab" aria-selected="false">
+            白名单与规则 <span id="tabCountRules" class="tab-count">0</span>
+          </button>
+        </div>
+
+        <div id="connControls" class="panel-controls">
+          <div class="pill-group" role="group" aria-label="连接类型筛选">
+            <button class="pill active" data-filter="all" type="button">全部</button>
+            <button class="pill" data-filter="proxy" type="button">仅代理 IP</button>
+            <button class="pill" data-filter="direct" type="button">仅原生 IP</button>
+          </div>
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input id="connSearch" class="search-input" type="text" placeholder="搜索进程、域名、IP 或规则..." />
+          </div>
+          <button id="btnCloseAll" class="btn btn-danger-ghost" type="button">断开全部</button>
+        </div>
+
+        <div id="procControls" class="panel-controls hidden">
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input id="procSearch" class="search-input" type="text" placeholder="搜索程序或目标域名..." />
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: Connections -->
+      <div id="tab-connections" class="tab-content active">
+        <div class="table-wrap table-wrap-spacious">
+          <table>
+            <thead>
+              <tr>
+                <th>程序 / 进程</th>
+                <th>目标地址 (域名 / IP)</th>
+                <th>出口分流</th>
+                <th>命中规则</th>
+                <th>下载 / 上传</th>
+                <th>时长</th>
+                <th class="col-action">操作</th>
+              </tr>
+            </thead>
+            <tbody id="connTableBody">
+              <tr><td colspan="7" class="empty-cell">正在获取实时连接...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="connTableFooter" class="table-footer hidden">
+          <span id="connFooterInfo" class="muted"></span>
+          <div class="footer-actions">
+            <button id="btnConnMore" class="btn btn-secondary btn-sm" type="button">显示更多</button>
+            <button id="btnConnAll" class="btn btn-ghost btn-sm" type="button">展开全部</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: By Process -->
+      <div id="tab-processes" class="tab-content">
+        <div class="table-wrap table-wrap-spacious">
+          <table>
+            <thead>
+              <tr>
+                <th>程序名称</th>
+                <th>分流去向</th>
+                <th>代理连接</th>
+                <th>原生连接</th>
+                <th>代理流量</th>
+                <th>原生流量</th>
+                <th>常见目标域名</th>
+              </tr>
+            </thead>
+            <tbody id="procTableBody">
+              <tr><td colspan="7" class="empty-cell">暂无活跃进程连接</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab: Nodes -->
+      <div id="tab-nodes" class="tab-content">
+        <div class="nodes-toolbar">
+          <div class="nodes-toolbar-left">
+            <div class="search-field">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input id="nodeSearch" class="search-input" type="text" placeholder="搜索节点名称或地区 (如 香港、日本、US)..." />
+            </div>
+            <div class="pill-group" id="nodeFilterPills">
+              <button class="pill active" data-node-filter="all" type="button">全部</button>
+              <button class="pill" data-node-filter="fast" type="button">低延迟 (&lt;250ms)</button>
+              <button class="pill" data-node-filter="tested" type="button">已测速</button>
+            </div>
+          </div>
+          <div class="nodes-toolbar-right">
+            <button id="btnSortDelay" class="btn btn-secondary btn-sm" type="button">按延迟排序</button>
+            <button id="btnTestAll" class="btn btn-primary btn-sm" type="button">全部节点测速</button>
+          </div>
+        </div>
+        <div id="nodesSummary" class="nodes-summary muted"></div>
+        <div id="nodesGrid" class="nodes-grid"></div>
+      </div>
+
+      <!-- Tab: Rules & Whitelist -->
+      <div id="tab-rules" class="tab-content">
+        <div class="rules-layout">
+          <!-- Left: Whitelist Management -->
+          <div class="rules-col whitelist-col">
+            <div class="subcard">
+              <div class="subcard-head">
+                <div>
+                  <h3>快速添加代理白名单</h3>
+                  <p class="muted">写入 <code>sA480pUYUhl0.js</code>，在 Clash Verge 中重载/保存即可生效</p>
+                </div>
+              </div>
+              <div class="add-rule-form">
+                <div class="form-row">
+                  <div class="select-wrap">
+                    <select id="newRuleType">
+                      <option value="DOMAIN-SUFFIX">域名后缀 (DOMAIN-SUFFIX)</option>
+                      <option value="DOMAIN">精确域名 (DOMAIN)</option>
+                      <option value="DOMAIN-KEYWORD">域名关键词 (DOMAIN-KEYWORD)</option>
+                      <option value="GEOSITE">GeoSite 分组 (GEOSITE)</option>
+                      <option value="PROCESS-NAME">程序进程名 (PROCESS-NAME)</option>
+                    </select>
+                  </div>
+                  <input id="newRuleValue" class="text-input" type="text" placeholder="例如: openai.com 或 Cursor.exe" />
+                </div>
+                <div class="form-actions">
+                  <div id="addRuleMsg" class="form-msg"></div>
+                  <button id="btnAddRule" class="btn btn-primary btn-sm" type="button">加入白名单</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="whitelist-section">
+              <div class="whitelist-header">
+                <div>
+                  <h3>扩展脚本代理规则 <span id="whitelistCountBadge" class="inline-count">0</span></h3>
+                  <span class="muted">按服务类别自动分组整理</span>
+                </div>
+                <div class="whitelist-tools">
+                  <button id="btnToggleGroups" class="btn-link" type="button">全部展开</button>
+                </div>
+              </div>
+
+              <div class="search-field search-field-full">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input id="whitelistSearch" class="search-input search-input-full" type="text" placeholder="筛选脚本白名单规则 (如 github、openai、steam)..." />
+              </div>
+
+              <div id="scriptRulesList" class="whitelist-groups">
+                <div class="empty-inline muted">正在读取扩展脚本规则...</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Live Active Rules -->
+          <div class="rules-col active-rules-col">
+            <div class="whitelist-header">
+              <div>
+                <h3>Mihomo 内核生效规则 <span id="liveRulesCount" class="inline-count">0</span></h3>
+                <span class="muted">当前运行配置中的实时匹配顺序</span>
+              </div>
+              <div class="pill-group" id="liveRulePills">
+                <button class="pill active" data-rule-filter="all" type="button">全部</button>
+                <button class="pill" data-rule-filter="proxy" type="button">代理</button>
+                <button class="pill" data-rule-filter="direct" type="button">DIRECT</button>
+              </div>
+            </div>
+
+            <div class="search-field search-field-full">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input id="liveRulesSearch" class="search-input search-input-full" type="text" placeholder="搜索生效规则类型、域名或出口策略..." />
+            </div>
+
+            <div class="table-wrap rules-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="col-index">#</th>
+                    <th>类型</th>
+                    <th>匹配条件</th>
+                    <th>策略出口</th>
+                  </tr>
+                </thead>
+                <tbody id="rulesTableBody">
+                  <tr><td colspan="4" class="empty-cell">正在获取生效规则...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="rulesTableFooter" class="table-footer hidden">
+              <span id="rulesFooterInfo" class="muted"></span>
+              <div class="footer-actions">
+                <button id="btnRulesMore" class="btn btn-secondary btn-sm" type="button">显示更多</button>
+                <button id="btnRulesAll" class="btn btn-ghost btn-sm" type="button">展开全部</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Subtle Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
