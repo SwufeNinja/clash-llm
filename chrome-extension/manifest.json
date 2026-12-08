@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Clash 一键加代理",
+  "version": "1.0.0",
+  "description": "网页打不开时一键将当前域名加入 Clash 白名单、自动热重载 Mihomo 并刷新页面。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Clash 一键加代理 (Alt+Shift+P)",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "tabs",
+    "activeTab",
+    "contextMenus",
+    "notifications"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:17890/*"
+  ],
+  "commands": {
+    "quick-add-proxy": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "一键将当前标签页域名加入 Clash 代理白名单并刷新"
+    }
+  }
+}

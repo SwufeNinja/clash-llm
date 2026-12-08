@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Clash 一键加代理</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Clash" class="brand-icon">
+        <div>
+          <div class="brand-title">Clash 一键加代理</div>
+          <div class="brand-sub" id="nodeInfo">正在连接本机监控服务...</div>
+        </div>
+      </div>
+      <button id="btnDashboard" class="icon-btn" title="打开 Clash 监控台">监控台 ↗</button>
+    </header>
+
+    <div id="offlineBanner" class="banner banner-error hidden">
+      <div class="banner-title">未连接到 ClashMonitor 本地服务</div>
+      <div class="banner-desc">请先运行 <code>e:\clash-llm\ClashMonitor.exe</code>（端口 17890）。</div>
+      <button id="btnRetry" class="btn-outline btn-sm">重试连接</button>
+    </div>
+
+    <section class="card" id="mainCard">
+      <div class="site-header">
+        <div class="site-meta">
+          <div class="label">当前页面</div>
+          <div class="host-text" id="currentHost">-</div>
+        </div>
+        <span class="status-badge badge-neutral" id="statusBadge">检测中</span>
+      </div>
+
+      <div id="matchedInfo" class="matched-info hidden"></div>
+
+      <div id="scopeRow" class="scope-row hidden">
+        <button class="scope-pill active" id="pillRoot" type="button">
+          <span class="pill-tag">根域名</span>
+          <span class="pill-val" id="pillRootVal"></span>
+        </button>
+        <button class="scope-pill" id="pillExact" type="button">
+          <span class="pill-tag">仅当前子域</span>
+          <span class="pill-val" id="pillExactVal"></span>
+        </button>
+      </div>
+
+      <div class="input-group">
+        <select id="ruleType" class="select-type" title="规则类型">
+          <option value="DOMAIN-SUFFIX">后缀匹配</option>
+          <option value="DOMAIN">精确域名</option>
+          <option value="DOMAIN-KEYWORD">关键词</option>
+        </select>
+        <input id="domainInput" type="text" class="domain-input" placeholder="输入域名，例如 example.com" spellcheck="false" autocomplete="off">
+      </div>
+
+      <div class="actions">
+        <button id="btnAddProxy" class="btn-primary" type="button">
+          ⚡ 一键加入代理并刷新
+        </button>
+        <div id="secondaryActions" class="secondary-actions hidden">
+          <button id="btnReloadTab" class="btn-outline" type="button">↻ 强刷当前页</button>
+          <button id="btnRemoveRule" class="btn-danger-outline hidden" type="button">移出白名单</button>
+        </div>
+      </div>
+
+      <div id="feedback" class="feedback hidden"></div>
+    </section>
+
+    <section class="card recent-card" id="recentCard">
+      <div class="recent-header">
+        <span class="label">白名单末尾规则</span>
+        <span class="hint">点击 × 可快速移除</span>
+      </div>
+      <div id="recentList" class="recent-list">
+        <div class="empty-tip">暂无记录</div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>快捷键 <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> 或页面右键均可一键加代理</span>
+    </footer>
+  </div>
+
+  <script src="domain-utils.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

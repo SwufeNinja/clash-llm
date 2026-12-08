@@ -941,8 +941,9 @@ async function addWhitelistRule() {
     msgEl.className = "form-msg text-sage";
     msgEl.textContent = res.message || "已添加到扩展脚本";
     valueInput.value = "";
-    showToast("白名单规则已写入扩展脚本", "ok");
+    showToast(res.reloaded ? "已加入白名单并热重载生效" : "白名单规则已写入扩展脚本", "ok");
     fetchWhitelist();
+    fetchRules();
     pollSystemAndMeta();
   } catch (e) {
     msgEl.className = "form-msg text-crimson";
