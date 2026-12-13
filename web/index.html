@@ -368,7 +368,7 @@
               <div class="subcard-head">
                 <div>
                   <h3>快速添加代理白名单</h3>
-                  <p class="muted">写入 <code>sA480pUYUhl0.js</code>，在 Clash Verge 中重载/保存即可生效</p>
+                  <p class="muted">写入 <code id="whitelistScriptName">Script.js</code>，在 Clash Verge 中重载/保存即可生效</p>
                 </div>
               </div>
               <div class="add-rule-form">
@@ -380,9 +380,17 @@
                       <option value="DOMAIN-KEYWORD">域名关键词 (DOMAIN-KEYWORD)</option>
                       <option value="GEOSITE">GeoSite 分组 (GEOSITE)</option>
                       <option value="PROCESS-NAME">程序进程名 (PROCESS-NAME)</option>
+                      <option value="IP-CIDR">IP 网段 (IP-CIDR)</option>
                     </select>
                   </div>
                   <input id="newRuleValue" class="text-input" type="text" placeholder="例如: openai.com 或 Cursor.exe" />
+                </div>
+                <div class="form-row form-row-single">
+                  <div class="select-wrap">
+                    <select id="newRuleTarget" aria-label="规则出口策略">
+                      <option value="PROXY">🔰 选择节点 (默认代理)</option>
+                    </select>
+                  </div>
                 </div>
                 <div class="form-actions">
                   <div id="addRuleMsg" class="form-msg"></div>

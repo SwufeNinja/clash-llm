@@ -1362,6 +1362,10 @@ td.col-action {
   gap: 10px;
 }
 
+.form-row-single {
+  grid-template-columns: 1fr;
+}
+
 .select-wrap {
   position: relative;
 }
@@ -1525,6 +1529,45 @@ td.col-action {
   padding: 1px 5px;
   border-radius: 4px;
   flex-shrink: 0;
+}
+
+.rule-chip-target {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ochre);
+  background: var(--ochre-bg);
+  border: 1px solid var(--ochre-border);
+  padding: 0 5px;
+  border-radius: 4px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-chip-target.is-direct {
+  color: var(--slate);
+  background: var(--slate-bg);
+  border-color: var(--slate-border);
+}
+
+.rule-chip-del {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  margin-left: 1px;
+  border-radius: 4px;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.rule-chip-del:hover {
+  color: var(--crimson);
+  background: var(--crimson-bg);
 }
 
 .empty-inline {

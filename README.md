@@ -16,10 +16,19 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File e:\clash-llm\build.ps1
 ```
 
+## 核心功能
+
+1. **实时网速与分流占比**：每秒刷新下载/上传速率曲线，区分展示 **代理 IP** 与 **原生 IP (`DIRECT`)** 的活跃连接数和流量占比。
+2. **一键分流体检**：自动验证原生出口 IP（`myip.ipip.net`）、Google（代理）与 GitHub（代理）连通性及延迟。
+3. **实时连接 & 按程序汇总**：查看每个进程（如 `Antigravity.exe`、`language_server.exe`、浏览器等）的实时连接、命中规则与出口链路，支持筛选与断开连接。
+4. **节点切换与测速**：展示 `🔰 选择节点` 下的全部节点，支持一键切换和批量延迟测试。
+5. **代理白名单管理**：自动定位 Clash Verge 全局扩展脚本（如 `Script.js`）或当前订阅扩展脚本，支持按类别查看、新增（可选出口策略）与删除前置代理规则，并自动检测脚本是否需要重载生效。
+
 ## 目录结构
 
 * [ClashMonitor.exe](file:///e:/clash-llm/ClashMonitor.exe)：独立 Windows 系统托盘应用（内置监控 HTTP 服务与白名单热重载 API）
 * [src/ClashMonitorApp.cs](file:///e:/clash-llm/src/ClashMonitorApp.cs)：应用完整源码
+* [server.ps1](file:///e:/clash-llm/server.ps1)：PowerShell 版监控 HTTP 服务脚本
 * [web/](file:///e:/clash-llm/web)：Claude 风格监控前端页面（直接修改后刷新浏览器即生效，无需重编译）
 * [chrome-extension/](file:///e:/clash-llm/chrome-extension)：Chrome 一键加代理扩展（网页打不开时一键加入白名单、热重载 Mihomo 并刷新页面）
 * [build.ps1](file:///e:/clash-llm/build.ps1)：一键生成图标并编译 `.exe` 的脚本

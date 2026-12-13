@@ -1,5 +1,6 @@
 ﻿param(
-    [int]$Port = 17890
+    [int]$Port = 17890,
+    [string]$ScriptName = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,15 +29,17 @@ public class ClashMonitorServer
     private readonly HttpListener _listener;
     private readonly string _webRoot;
     private readonly string _clashDir;
+    private readonly string _preferredScriptName;
     private readonly int _port;
     private readonly JavaScriptSerializer _json;
     private volatile bool _running;
 
-    public ClashMonitorServer(int port, string webRoot, string clashDir)
+    public ClashMonitorServer(int port, string webRoot, string clashDir, string preferredScriptName)
     {
         _port = port;
         _webRoot = webRoot;
         _clashDir = clashDir;
+        _preferredScriptName = preferredScriptName ?? "";
         _json = new JavaScriptSerializer();
         _json.MaxJsonLength = 50 * 1024 * 1024;
         _listener = new HttpListener();
@@ -397,16 +400,18 @@ public class ClashMonitorServer
         result["pipeName"] = pipeName ?? "";
         result["pipeConnected"] = !string.IsNullOrEmpty(pipeName);
 
-        string scriptPath = Path.Combine(_clashDir, @"profiles\sA480pUYUhl0.js");
+        string scriptPath = ResolveScriptPath();
+        string scriptName = string.IsNullOrEmpty(scriptPath) ? "Script.js" : Path.GetFileName(scriptPath);
         string generatedPath = Path.Combine(_clashDir, "clash-verge.yaml");
-        bool scriptExists = File.Exists(scriptPath);
+        bool scriptExists = !string.IsNullOrEmpty(scriptPath) && File.Exists(scriptPath);
         bool generatedExists = File.Exists(generatedPath);
         DateTime scriptTime = scriptExists ? File.GetLastWriteTime(scriptPath) : DateTime.MinValue;
         DateTime genTime = generatedExists ? File.GetLastWriteTime(generatedPath) : DateTime.MinValue;
 
         result["configSync"] = new Dictionary<string, object>
         {
-            { "scriptPath", scriptPath },
+            { "scriptName", scriptName },
+            { "scriptPath", scriptPath ?? "" },
             { "scriptModified", scriptExists ? scriptTime.ToString("yyyy-MM-dd HH:mm:ss") : "" },
             { "generatedModified", generatedExists ? genTime.ToString("yyyy-MM-dd HH:mm:ss") : "" },
             { "needsReload", scriptExists && generatedExists && (scriptTime > genTime.AddSeconds(2)) }
@@ -478,85 +483,507 @@ public class ClashMonitorServer
         return result;
     }
 
-    private Dictionary<string, object> GetWhitelistInfo()
+    private bool ScriptHasCustomRules(string path)
     {
-        string scriptPath = Path.Combine(_clashDir, @"profiles\sA480pUYUhl0.js");
-        string generatedPath = Path.Combine(_clashDir, "clash-verge.yaml");
-        string content = File.Exists(scriptPath) ? File.ReadAllText(scriptPath, Encoding.UTF8) : "";
-
-        var proxyRules = new List<string>();
-        foreach (Match m in Regex.Matches(content, "`([^`]+\\$\\{PROXY\\})`"))
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+        try
         {
-            proxyRules.Add(m.Groups[1].Value.Replace("${PROXY}", "🔰 选择节点").Replace("\\\\", "\\"));
+            string text = File.ReadAllText(path, Encoding.UTF8);
+            var constants = ParseScriptConstants(text);
+            var parsed = ParseScriptRules(text, constants);
+            return parsed.Count > 0 || text.IndexOf("myRules", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private string FindCurrentProfileScriptFromYaml()
+    {
+        try
+        {
+            string yamlPath = Path.Combine(_clashDir, "profiles.yaml");
+            if (!File.Exists(yamlPath)) return null;
+            string text = File.ReadAllText(yamlPath, Encoding.UTF8);
+            Match curMatch = Regex.Match(text, @"(?m)^current:\s*([^\s#]+)");
+            if (!curMatch.Success) return null;
+            string currentUid = curMatch.Groups[1].Value.Trim().Trim('\'', '"');
+            if (string.IsNullOrEmpty(currentUid)) return null;
+
+            string[] blocks = Regex.Split(text, @"(?m)^(?=-\s+uid:\s*)");
+            foreach (string block in blocks)
+            {
+                Match uidMatch = Regex.Match(block, @"^-\s+uid:\s*([^\s#]+)");
+                if (!uidMatch.Success) continue;
+                string uid = uidMatch.Groups[1].Value.Trim().Trim('\'', '"');
+                if (!uid.Equals(currentUid, StringComparison.OrdinalIgnoreCase)) continue;
+
+                Match scriptMatch = Regex.Match(block, @"(?m)^\s+script:\s*([^\s#]+)");
+                if (scriptMatch.Success)
+                {
+                    string scriptUid = scriptMatch.Groups[1].Value.Trim().Trim('\'', '"');
+                    if (!string.IsNullOrEmpty(scriptUid) && !scriptUid.Equals("null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string candidate = Path.Combine(_clashDir, "profiles", scriptUid + ".js");
+                        if (File.Exists(candidate)) return candidate;
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private string ResolveScriptPath()
+    {
+        string profilesDir = Path.Combine(_clashDir, "profiles");
+        if (!string.IsNullOrEmpty(_preferredScriptName))
+        {
+            return Path.IsPathRooted(_preferredScriptName)
+                ? _preferredScriptName
+                : Path.Combine(profilesDir, _preferredScriptName);
         }
 
-        DateTime scriptTime = File.Exists(scriptPath) ? File.GetLastWriteTime(scriptPath) : DateTime.MinValue;
+        string globalScript = Path.Combine(profilesDir, "Script.js");
+        if (ScriptHasCustomRules(globalScript))
+        {
+            return globalScript;
+        }
+
+        string profileScript = FindCurrentProfileScriptFromYaml();
+        if (ScriptHasCustomRules(profileScript))
+        {
+            return profileScript;
+        }
+
+        if (File.Exists(globalScript))
+        {
+            return globalScript;
+        }
+
+        if (!string.IsNullOrEmpty(profileScript) && File.Exists(profileScript))
+        {
+            return profileScript;
+        }
+
+        string legacyScript = Path.Combine(profilesDir, "sA480pUYUhl0.js");
+        if (File.Exists(legacyScript))
+        {
+            return legacyScript;
+        }
+
+        return globalScript;
+    }
+
+    private Dictionary<string, string> ParseScriptConstants(string content)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrEmpty(content)) return map;
+
+        MatchCollection matches = Regex.Matches(content, @"(?m)^\s*(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([""'])([^""'\r\n]+)\2\s*;?");
+        foreach (Match m in matches)
+        {
+            string name = m.Groups[1].Value;
+            string val = m.Groups[3].Value;
+            map[name] = val;
+        }
+        return map;
+    }
+
+    private class ParsedScriptRule
+    {
+        public string RawRule;
+        public string ExpandedRule;
+        public string Type;
+        public string Value;
+        public string Target;
+        public string TargetVar;
+        public int LineIndex;
+    }
+
+    private static readonly HashSet<string> KnownRuleTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "DOMAIN-REGEX",
+        "GEOSITE", "GEOIP", "PROCESS-NAME", "PROCESS-PATH",
+        "IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR", "DST-PORT", "SRC-PORT", "RULE-SET"
+    };
+
+    private List<ParsedScriptRule> ParseScriptRules(string content, Dictionary<string, string> constants)
+    {
+        var list = new List<ParsedScriptRule>();
+        if (string.IsNullOrEmpty(content)) return list;
+
+        string[] lines = content.Replace("\r\n", "\n").Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string trimmed = lines[i].Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("//") || trimmed.StartsWith("/*") || trimmed.StartsWith("*"))
+            {
+                continue;
+            }
+
+            string rawLiteral = null;
+            Match mBacktick = Regex.Match(trimmed, @"`([^`]+)`");
+            if (mBacktick.Success)
+            {
+                rawLiteral = mBacktick.Groups[1].Value;
+            }
+            else
+            {
+                Match mQuote = Regex.Match(trimmed, @"^([""'])([^""']+)\1\s*,?");
+                if (mQuote.Success)
+                {
+                    rawLiteral = mQuote.Groups[2].Value;
+                }
+            }
+
+            if (string.IsNullOrEmpty(rawLiteral)) continue;
+            string[] parts = rawLiteral.Split(',');
+            if (parts.Length < 3) continue;
+
+            string rType = parts[0].Trim().ToUpperInvariant();
+            if (!KnownRuleTypes.Contains(rType)) continue;
+
+            string rVal = parts[1].Trim().Replace("\\\\", "\\");
+            string rawTarget = string.Join(",", parts, 2, parts.Length - 2).Trim();
+            string targetVar = "";
+            string expandedTarget = rawTarget;
+
+            Match varMatch = Regex.Match(rawTarget, @"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$");
+            if (varMatch.Success)
+            {
+                targetVar = varMatch.Groups[1].Value;
+                if (constants.ContainsKey(targetVar))
+                {
+                    expandedTarget = constants[targetVar];
+                }
+                else if (targetVar == "PROXY")
+                {
+                    expandedTarget = "🔰 选择节点";
+                }
+            }
+
+            string expandedRule = string.Format("{0},{1},{2}", rType, rVal, expandedTarget);
+            list.Add(new ParsedScriptRule
+            {
+                RawRule = rawLiteral,
+                ExpandedRule = expandedRule,
+                Type = rType,
+                Value = rVal,
+                Target = expandedTarget,
+                TargetVar = targetVar,
+                LineIndex = i
+            });
+        }
+        return list;
+    }
+
+    private List<Dictionary<string, object>> BuildTargetOptions(Dictionary<string, string> constants)
+    {
+        var targets = new List<Dictionary<string, object>>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        string defaultProxyLabel = constants.ContainsKey("PROXY") ? constants["PROXY"] : "🔰 选择节点";
+        targets.Add(new Dictionary<string, object>
+        {
+            { "id", "PROXY" },
+            { "label", defaultProxyLabel + " (默认代理)" },
+            { "value", defaultProxyLabel }
+        });
+        seen.Add("PROXY");
+
+        foreach (KeyValuePair<string, string> kv in constants)
+        {
+            if (seen.Contains(kv.Key)) continue;
+            seen.Add(kv.Key);
+            targets.Add(new Dictionary<string, object>
+            {
+                { "id", kv.Key },
+                { "label", kv.Value + " (" + kv.Key + ")" },
+                { "value", kv.Value }
+            });
+        }
+
+        targets.Add(new Dictionary<string, object>
+        {
+            { "id", "DIRECT" },
+            { "label", "DIRECT (强制直连)" },
+            { "value", "DIRECT" }
+        });
+
+        return targets;
+    }
+
+    private Dictionary<string, object> GetWhitelistInfo()
+    {
+        string scriptPath = ResolveScriptPath();
+        string scriptName = string.IsNullOrEmpty(scriptPath) ? "Script.js" : Path.GetFileName(scriptPath);
+        string generatedPath = Path.Combine(_clashDir, "clash-verge.yaml");
+        bool scriptExists = !string.IsNullOrEmpty(scriptPath) && File.Exists(scriptPath);
+        string content = scriptExists ? File.ReadAllText(scriptPath, Encoding.UTF8) : "";
+
+        var constants = ParseScriptConstants(content);
+        var parsedRules = ParseScriptRules(content, constants);
+
+        var proxyRules = new List<string>();
+        var structuredRules = new List<Dictionary<string, object>>();
+        foreach (ParsedScriptRule r in parsedRules)
+        {
+            proxyRules.Add(r.ExpandedRule);
+            structuredRules.Add(new Dictionary<string, object>
+            {
+                { "rule", r.ExpandedRule },
+                { "type", r.Type },
+                { "value", r.Value },
+                { "target", r.Target },
+                { "targetVar", r.TargetVar }
+            });
+        }
+
+        DateTime scriptTime = scriptExists ? File.GetLastWriteTime(scriptPath) : DateTime.MinValue;
         DateTime genTime = File.Exists(generatedPath) ? File.GetLastWriteTime(generatedPath) : DateTime.MinValue;
 
         return new Dictionary<string, object>
         {
+            { "scriptName", scriptName },
             { "scriptPath", scriptPath },
-            { "scriptModified", File.Exists(scriptPath) ? scriptTime.ToString("yyyy-MM-dd HH:mm:ss") : "" },
+            { "scriptModified", scriptExists ? scriptTime.ToString("yyyy-MM-dd HH:mm:ss") : "" },
             { "generatedModified", File.Exists(generatedPath) ? genTime.ToString("yyyy-MM-dd HH:mm:ss") : "" },
-            { "needsReload", File.Exists(scriptPath) && File.Exists(generatedPath) && (scriptTime > genTime.AddSeconds(2)) },
+            { "needsReload", scriptExists && File.Exists(generatedPath) && (scriptTime > genTime.AddSeconds(2)) },
             { "proxyRules", proxyRules },
+            { "rules", structuredRules },
+            { "targets", BuildTargetOptions(constants) },
             { "rawScript", content }
         };
     }
 
-    private Dictionary<string, object> AddWhitelistRule(string ruleType, string value)
+    private Dictionary<string, object> AddWhitelistRule(string ruleType, string value, string targetChoice)
     {
-        string scriptPath = Path.Combine(_clashDir, @"profiles\sA480pUYUhl0.js");
-        if (!File.Exists(scriptPath))
+        string scriptPath = ResolveScriptPath();
+        if (string.IsNullOrEmpty(scriptPath))
         {
-            throw new Exception("找不到扩展脚本文件: " + scriptPath);
+            throw new Exception("无法定位 Clash Verge 扩展脚本路径。");
         }
 
         string cleanType = (ruleType ?? "").Trim().ToUpperInvariant();
         string cleanVal = (value ?? "").Trim();
+        string cleanTarget = (targetChoice ?? "").Trim();
+        if (string.IsNullOrEmpty(cleanTarget)) cleanTarget = "PROXY";
+
         if (string.IsNullOrEmpty(cleanVal))
         {
             throw new Exception("规则值不能为空");
         }
-        if (cleanVal.IndexOf('`') >= 0 || cleanVal.IndexOf('\n') >= 0 || cleanVal.IndexOf('\r') >= 0 || cleanVal.IndexOf(',') >= 0)
+        if (cleanVal.IndexOf('`') >= 0 || cleanVal.IndexOf('\n') >= 0 || cleanVal.IndexOf('\r') >= 0 || cleanVal.IndexOf(',') >= 0 || cleanVal.IndexOf('"') >= 0 || cleanVal.IndexOf('\'') >= 0)
         {
             throw new Exception("规则值包含非法字符");
         }
+        if (cleanTarget.IndexOf('`') >= 0 || cleanTarget.IndexOf('\n') >= 0 || cleanTarget.IndexOf('\r') >= 0 || cleanTarget.IndexOf(',') >= 0)
+        {
+            throw new Exception("目标策略包含非法字符");
+        }
 
-        var allowed = new HashSet<string> { "DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "GEOSITE", "PROCESS-NAME", "PROCESS-PATH" };
+        var allowed = new HashSet<string> { "DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "GEOSITE", "PROCESS-NAME", "PROCESS-PATH", "IP-CIDR" };
         if (!allowed.Contains(cleanType))
         {
             throw new Exception("不支持的规则类型: " + cleanType);
         }
 
+        string dir = Path.GetDirectoryName(scriptPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        string content = File.Exists(scriptPath)
+            ? File.ReadAllText(scriptPath, Encoding.UTF8)
+            : "// Define main function (script entry)\n\nfunction main(config, profileName) {\n  return config;\n}\n";
+
+        string eol = content.IndexOf("\r\n", StringComparison.Ordinal) >= 0 ? "\r\n" : "\n";
+        var constants = ParseScriptConstants(content);
+        var existingRules = ParseScriptRules(content, constants);
+
+        bool useProxyVar = cleanTarget.Equals("PROXY", StringComparison.Ordinal);
+        bool useExistingVar = constants.ContainsKey(cleanTarget);
+        string targetToken;
+        string displayTarget;
+        if (useProxyVar)
+        {
+            targetToken = "${PROXY}";
+            displayTarget = constants.ContainsKey("PROXY") ? constants["PROXY"] : "🔰 选择节点";
+        }
+        else if (useExistingVar)
+        {
+            targetToken = "${" + cleanTarget + "}";
+            displayTarget = constants[cleanTarget];
+        }
+        else
+        {
+            targetToken = cleanTarget;
+            displayTarget = cleanTarget;
+        }
+
+        foreach (ParsedScriptRule r in existingRules)
+        {
+            if (r.Type.Equals(cleanType, StringComparison.OrdinalIgnoreCase) &&
+                r.Value.Equals(cleanVal, StringComparison.OrdinalIgnoreCase))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "duplicate", true },
+                    { "message", string.Format("规则 {0},{1} 已存在（当前出口: {2}），无需重复添加。", r.Type, r.Value, r.Target) }
+                };
+            }
+        }
+
         string jsVal = cleanVal.Replace("\\", "\\\\");
-        string newLine = string.Format("    `{0},{1},${{PROXY}}`,", cleanType, jsVal);
+        string ruleExpr = string.Format("`{0},{1},{2}`,", cleanType, jsVal, targetToken);
 
-        string content = File.ReadAllText(scriptPath, Encoding.UTF8);
-        if (content.IndexOf(newLine, StringComparison.OrdinalIgnoreCase) >= 0)
+        // Detect array indentation (default 2 spaces)
+        string indent = "  ";
+        Match indentMatch = Regex.Match(content, @"(?m)^([ \t]+)`(?:DOMAIN|GEOSITE|PROCESS|IP-CIDR)");
+        if (indentMatch.Success)
         {
-            return new Dictionary<string, object> { { "ok", true }, { "message", "该规则已存在，无需重复添加。" } };
+            indent = indentMatch.Groups[1].Value;
+        }
+        string newLine = indent + ruleExpr;
+
+        string updated = content;
+
+        // Ensure const PROXY exists if using ${PROXY}
+        if (useProxyVar && !constants.ContainsKey("PROXY"))
+        {
+            string proxyDecl = "const PROXY = \"🔰 选择节点\";" + eol;
+            Match firstConst = Regex.Match(updated, @"(?m)^(?:const|let|var)\s+");
+            if (firstConst.Success)
+            {
+                updated = updated.Insert(firstConst.Index, proxyDecl);
+            }
+            else
+            {
+                Match fnMatch = Regex.Match(updated, @"(?m)^function\s+main\s*\(");
+                if (fnMatch.Success)
+                {
+                    updated = updated.Insert(fnMatch.Index, proxyDecl + eol);
+                }
+                else
+                {
+                    updated = proxyDecl + eol + updated;
+                }
+            }
         }
 
-        string anchor = "\"MATCH,DIRECT\"";
-        int idx = content.IndexOf(anchor, StringComparison.Ordinal);
-        if (idx < 0)
+        // Insert into appropriate anchor (custom monitor section first, then MATCH,DIRECT, then rules array)
+        Match monitorAnchor = Regex.Match(updated, @"(?m)^[ \t]*//[ \t]*===[ \t]*Clash Monitor Rules End[ \t]*===");
+        Match matchDirect = Regex.Match(updated, @"(?m)^[ \t]*[""']MATCH,DIRECT[""']");
+        if (monitorAnchor.Success)
         {
-            throw new Exception("扩展脚本中未找到 MATCH,DIRECT 锚点，无法安全插入。");
+            updated = updated.Insert(monitorAnchor.Index, newLine + eol);
+        }
+        else if (matchDirect.Success)
+        {
+            updated = updated.Insert(matchDirect.Index, newLine + eol);
+        }
+        else
+        {
+            Match rulesArr = Regex.Match(updated, @"(?s)((?:const|let|var)\s+(?:myRules|customRules|proxyRules|rules)\s*=\s*\[)(.*?)(\r?\n[ \t]*\];?)");
+            if (rulesArr.Success)
+            {
+                int closeIdx = rulesArr.Groups[3].Index;
+                string arrBody = rulesArr.Groups[2].Value;
+                // Ensure preceding rule line ends with comma if needed
+                string trimmedBody = arrBody.TrimEnd();
+                if (trimmedBody.Length > 0 && !trimmedBody.EndsWith(",") && !trimmedBody.EndsWith("[") && !Regex.IsMatch(trimmedBody, @"//[^\n]*$"))
+                {
+                    int lastNonWs = rulesArr.Groups[2].Index + trimmedBody.Length;
+                    updated = updated.Insert(lastNonWs, ",");
+                    closeIdx += 1;
+                }
+                updated = updated.Insert(closeIdx, eol + newLine);
+            }
+            else
+            {
+                // Upgrade blank Clash Verge default script while preserving original config.rules
+                StringBuilder sb = new StringBuilder();
+                sb.Append("// Define main function (script entry)").Append(eol).Append(eol);
+                if (useProxyVar)
+                {
+                    sb.Append("const PROXY = \"🔰 选择节点\";").Append(eol).Append(eol);
+                }
+                sb.Append("const myRules = [").Append(eol);
+                sb.Append(newLine).Append(eol);
+                sb.Append("];").Append(eol).Append(eol);
+                sb.Append("function main(config, profileName) {").Append(eol);
+                sb.Append("  config.rules = [...myRules, ...(config.rules || [])];").Append(eol);
+                sb.Append("  return config;").Append(eol);
+                sb.Append("}").Append(eol);
+                updated = sb.ToString();
+            }
         }
 
-        // Insert right before the comment or MATCH,DIRECT line
-        int lineStart = content.LastIndexOf('\n', idx);
-        if (lineStart < 0) lineStart = 0; else lineStart += 1;
-
-        string updated = content.Insert(lineStart, newLine + "\r\n");
         File.WriteAllText(scriptPath, updated, new UTF8Encoding(false));
 
         return new Dictionary<string, object>
         {
             { "ok", true },
-            { "added", cleanType + "," + cleanVal },
-            { "message", "已写入扩展脚本，请在 Clash Verge 中点击重载/保存以立即生效。" }
+            { "scriptName", Path.GetFileName(scriptPath) },
+            { "added", cleanType + "," + cleanVal + "," + displayTarget },
+            { "message", string.Format("已写入 {0}（出口: {1}），请在 Clash Verge 中重载/保存脚本以生效。", Path.GetFileName(scriptPath), displayTarget) }
+        };
+    }
+
+    private Dictionary<string, object> RemoveWhitelistRule(string ruleType, string value, string target)
+    {
+        string scriptPath = ResolveScriptPath();
+        if (string.IsNullOrEmpty(scriptPath) || !File.Exists(scriptPath))
+        {
+            throw new Exception("找不到扩展脚本文件: " + (scriptPath ?? ""));
+        }
+
+        string cleanType = (ruleType ?? "").Trim().ToUpperInvariant();
+        string cleanVal = (value ?? "").Trim();
+        string cleanTarget = (target ?? "").Trim();
+        if (string.IsNullOrEmpty(cleanType) || string.IsNullOrEmpty(cleanVal))
+        {
+            throw new Exception("缺少要删除的规则类型或规则值");
+        }
+
+        string content = File.ReadAllText(scriptPath, Encoding.UTF8);
+        string eol = content.IndexOf("\r\n", StringComparison.Ordinal) >= 0 ? "\r\n" : "\n";
+        var constants = ParseScriptConstants(content);
+        var parsedRules = ParseScriptRules(content, constants);
+
+        int removeIdx = -1;
+        foreach (ParsedScriptRule r in parsedRules)
+        {
+            bool typeMatch = r.Type.Equals(cleanType, StringComparison.OrdinalIgnoreCase);
+            bool valMatch = r.Value.Equals(cleanVal, StringComparison.OrdinalIgnoreCase);
+            bool targetMatch = string.IsNullOrEmpty(cleanTarget) || r.Target.Equals(cleanTarget, StringComparison.OrdinalIgnoreCase);
+            if (typeMatch && valMatch && targetMatch)
+            {
+                removeIdx = r.LineIndex;
+                break;
+            }
+        }
+
+        if (removeIdx < 0)
+        {
+            throw new Exception("在扩展脚本中未找到该规则: " + cleanType + "," + cleanVal);
+        }
+
+        var lines = new List<string>(content.Replace("\r\n", "\n").Split('\n'));
+        lines.RemoveAt(removeIdx);
+        string updated = string.Join(eol, lines.ToArray());
+        File.WriteAllText(scriptPath, updated, new UTF8Encoding(false));
+
+        return new Dictionary<string, object>
+        {
+            { "ok", true },
+            { "scriptName", Path.GetFileName(scriptPath) },
+            { "removed", cleanType + "," + cleanVal },
+            { "message", string.Format("已从 {0} 移除规则 {1},{2}，请在 Clash Verge 中重载/保存脚本生效。", Path.GetFileName(scriptPath), cleanType, cleanVal) }
         };
     }
 
@@ -615,7 +1042,22 @@ public class ClashMonitorServer
                     var payload = _json.Deserialize<Dictionary<string, object>>(bodyText);
                     string rType = payload.ContainsKey("type") && payload["type"] != null ? payload["type"].ToString() : "";
                     string rVal = payload.ContainsKey("value") && payload["value"] != null ? payload["value"].ToString() : "";
-                    WriteJson(resp, 200, AddWhitelistRule(rType, rVal));
+                    string rTarget = payload.ContainsKey("target") && payload["target"] != null ? payload["target"].ToString() : "";
+                    WriteJson(resp, 200, AddWhitelistRule(rType, rVal, rTarget));
+                    return;
+                }
+                if (req.HttpMethod == "DELETE")
+                {
+                    string bodyText;
+                    using (StreamReader sr = new StreamReader(req.InputStream, Encoding.UTF8))
+                    {
+                        bodyText = sr.ReadToEnd();
+                    }
+                    var payload = _json.Deserialize<Dictionary<string, object>>(bodyText);
+                    string rType = payload.ContainsKey("type") && payload["type"] != null ? payload["type"].ToString() : "";
+                    string rVal = payload.ContainsKey("value") && payload["value"] != null ? payload["value"].ToString() : "";
+                    string rTarget = payload.ContainsKey("target") && payload["target"] != null ? payload["target"].ToString() : "";
+                    WriteJson(resp, 200, RemoveWhitelistRule(rType, rVal, rTarget));
                     return;
                 }
             }
@@ -672,7 +1114,7 @@ public class ClashMonitorServer
 
 Add-Type -TypeDefinition $csharpCode -ReferencedAssemblies @("System.Web.Extensions", "System.ServiceProcess")
 
-$server = New-Object ClashMonitorServer($Port, $webRoot, $clashDir)
+$server = New-Object ClashMonitorServer($Port, $webRoot, $clashDir, $ScriptName)
 try {
     $server.Start()
 } finally {

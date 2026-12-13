@@ -815,12 +815,22 @@ function renderWhitelistGroups() {
 
   container.innerHTML = nonEmpty.map(([cat, list], idx) => {
     const shouldOpen = autoOpenAll || idx < 2;
-    const chips = list.map((item) => `
+    const chips = list.map((item) => {
+      const targetText = item.target || "";
+      const isDirect = targetText === "DIRECT";
+      const showTarget = targetText && targetText !== PROXY_GROUP;
+      const targetBadge = showTarget
+        ? `<span class="rule-chip-target ${isDirect ? "is-direct" : ""}" title="出口策略: ${escapeHtml(targetText)}">${escapeHtml(targetText)}</span>`
+        : "";
+      return `
       <span class="rule-chip" title="${escapeHtml(item.raw)}">
         <span class="rule-chip-type">${escapeHtml(shortRuleType(item.type))}</span>
-        <span>${escapeHtml(item.value)}</span>
+        <span class="rule-chip-val">${escapeHtml(item.value)}</span>
+        ${targetBadge}
+        <button class="rule-chip-del" type="button" title="从扩展脚本移除此规则" aria-label="删除规则" data-del-type="${escapeHtml(item.type)}" data-del-val="${escapeHtml(item.value)}" data-del-target="${escapeHtml(targetText)}">&times;</button>
       </span>
-    `).join("");
+    `;
+    }).join("");
 
     return `
       <details class="rule-group" ${shouldOpen ? "open" : ""}>
@@ -847,9 +857,29 @@ function toggleAllWhitelistGroups() {
   });
 }
 
+function renderTargetOptions(targets) {
+  const selectEl = document.getElementById("newRuleTarget");
+  if (!selectEl || !Array.isArray(targets) || targets.length === 0) return;
+  const prev = selectEl.value;
+  selectEl.innerHTML = targets.map((t) => {
+    return `<option value="${escapeHtml(t.id)}">出口策略: ${escapeHtml(t.label)}</option>`;
+  }).join("");
+  if (prev && targets.some((t) => t.id === prev)) {
+    selectEl.value = prev;
+  }
+}
+
 async function fetchWhitelist() {
   try {
     const data = await apiJson("/api/whitelist");
+    const scriptNameEl = document.getElementById("whitelistScriptName");
+    if (scriptNameEl && data.scriptName) {
+      scriptNameEl.textContent = data.scriptName;
+      scriptNameEl.title = data.scriptPath || data.scriptName;
+    }
+    if (Array.isArray(data.targets)) {
+      renderTargetOptions(data.targets);
+    }
     latestWhitelistRules = Array.isArray(data.proxyRules) ? data.proxyRules : [];
     renderWhitelistGroups();
   } catch (err) {
@@ -923,12 +953,14 @@ function renderLiveRules() {
 async function addWhitelistRule() {
   const type = document.getElementById("newRuleType").value;
   const valueInput = document.getElementById("newRuleValue");
+  const targetEl = document.getElementById("newRuleTarget");
   const value = valueInput.value.trim();
+  const target = targetEl ? targetEl.value : "PROXY";
   const msgEl = document.getElementById("addRuleMsg");
 
   if (!value) {
     msgEl.className = "form-msg text-crimson";
-    msgEl.textContent = "请输入域名、关键词或进程名。";
+    msgEl.textContent = "请输入域名、关键词、IP 或进程名。";
     valueInput.focus();
     return;
   }
@@ -936,18 +968,37 @@ async function addWhitelistRule() {
     const res = await apiJson("/api/whitelist", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type, value })
+      body: JSON.stringify({ type, value, target })
     });
     msgEl.className = "form-msg text-sage";
     msgEl.textContent = res.message || "已添加到扩展脚本";
     valueInput.value = "";
-    showToast(res.reloaded ? "已加入白名单并热重载生效" : "白名单规则已写入扩展脚本", "ok");
+    const toastMsg = res.duplicate
+      ? "该规则已存在"
+      : (res.reloaded ? "已加入白名单并热重载生效" : "白名单规则已写入扩展脚本");
+    showToast(toastMsg, "ok");
     fetchWhitelist();
     fetchRules();
     pollSystemAndMeta();
   } catch (e) {
     msgEl.className = "form-msg text-crimson";
     msgEl.textContent = "添加失败: " + e.message;
+  }
+}
+
+async function removeWhitelistRule(type, value, target) {
+  if (!confirm(`确定要从扩展脚本移除规则「${type},${value}」吗？`)) return;
+  try {
+    const res = await apiJson("/api/whitelist", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, value, target })
+    });
+    showToast(res.message || "已移除白名单规则", "ok");
+    fetchWhitelist();
+    pollSystemAndMeta();
+  } catch (e) {
+    showToast("移除失败: " + e.message, "err");
   }
 }
 
@@ -1062,6 +1113,17 @@ function bindEvents() {
 
   // Whitelist & Live rules search / filter / pagination
   document.getElementById("whitelistSearch").addEventListener("input", renderWhitelistGroups);
+  document.getElementById("scriptRulesList").addEventListener("click", (e) => {
+    const delBtn = e.target.closest(".rule-chip-del");
+    if (!delBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    removeWhitelistRule(
+      delBtn.getAttribute("data-del-type"),
+      delBtn.getAttribute("data-del-val"),
+      delBtn.getAttribute("data-del-target")
+    );
+  });
   document.getElementById("liveRulesSearch").addEventListener("input", () => {
     liveRuleDisplayLimit = RULES_PAGE_STEP;
     renderLiveRules();
