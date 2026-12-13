@@ -4,7 +4,8 @@
 Add-Type -AssemblyName System.Drawing
 
 $root = $PSScriptRoot
-$srcFile = Join-Path $root "src\ClashMonitorApp.cs"
+$serverSrcFile = Join-Path $root "src\ClashMonitorServer.cs"
+$appSrcFile = Join-Path $root "src\ClashMonitorApp.cs"
 $icoFile = Join-Path $root "app.ico"
 $exeFile = Join-Path $root "ClashMonitor.exe"
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -94,6 +95,7 @@ $pen.Dispose(); $brush.Dispose(); $path.Dispose(); $g.Dispose(); $bmp.Dispose();
 $argsList = @(
     "/nologo",
     "/utf8output",
+    "/codepage:65001",
     "/target:winexe",
     "/optimize+",
     "/platform:anycpu",
@@ -104,7 +106,8 @@ $argsList = @(
     "/r:System.Windows.Forms.dll",
     "/r:System.Web.Extensions.dll",
     "/r:System.ServiceProcess.dll",
-    $srcFile
+    $serverSrcFile,
+    $appSrcFile
 )
 
 Write-Output "Compiling $exeFile ..."

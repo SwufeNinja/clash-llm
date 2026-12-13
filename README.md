@@ -27,8 +27,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File e:\clash-llm\build.ps1
 ## 目录结构
 
 * [ClashMonitor.exe](file:///e:/clash-llm/ClashMonitor.exe)：独立 Windows 系统托盘应用（内置监控 HTTP 服务与白名单热重载 API）
-* [src/ClashMonitorApp.cs](file:///e:/clash-llm/src/ClashMonitorApp.cs)：应用完整源码
-* [server.ps1](file:///e:/clash-llm/server.ps1)：PowerShell 版监控 HTTP 服务脚本
+* [src/ClashMonitorServer.cs](file:///e:/clash-llm/src/ClashMonitorServer.cs)：共享监控 HTTP 服务核心源码（托盘应用与 `server.ps1` 共用，单一数据源）
+* [src/ClashMonitorApp.cs](file:///e:/clash-llm/src/ClashMonitorApp.cs)：Windows 托盘应用外壳源码（支持 `--port`、`--script`、`--autostart`、`--no-browser`）
+* [server.ps1](file:///e:/clash-llm/server.ps1)：PowerShell 命令行启动脚本（直接加载 `src/ClashMonitorServer.cs`）
 * [web/](file:///e:/clash-llm/web)：Claude 风格监控前端页面（直接修改后刷新浏览器即生效，无需重编译）
 * [chrome-extension/](file:///e:/clash-llm/chrome-extension)：Chrome 一键加代理扩展（网页打不开时一键加入白名单、热重载 Mihomo 并刷新页面）
 * [build.ps1](file:///e:/clash-llm/build.ps1)：一键生成图标并编译 `.exe` 的脚本

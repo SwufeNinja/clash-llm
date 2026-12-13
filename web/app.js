@@ -19,6 +19,7 @@ let latestConnections = [];
 let latestProxies = null;
 let latestRules = [];
 let latestWhitelistRules = [];
+let defaultProxyGroup = PROXY_GROUP;
 
 let lastDownTotal = null;
 let lastUpTotal = null;
@@ -817,8 +818,8 @@ function renderWhitelistGroups() {
     const shouldOpen = autoOpenAll || idx < 2;
     const chips = list.map((item) => {
       const targetText = item.target || "";
-      const isDirect = targetText === "DIRECT";
-      const showTarget = targetText && targetText !== PROXY_GROUP;
+      const isDirect = targetText === "DIRECT" || targetText.startsWith("DIRECT,");
+      const showTarget = targetText && targetText !== defaultProxyGroup && targetText !== PROXY_GROUP;
       const targetBadge = showTarget
         ? `<span class="rule-chip-target ${isDirect ? "is-direct" : ""}" title="出口策略: ${escapeHtml(targetText)}">${escapeHtml(targetText)}</span>`
         : "";
@@ -876,6 +877,9 @@ async function fetchWhitelist() {
     if (scriptNameEl && data.scriptName) {
       scriptNameEl.textContent = data.scriptName;
       scriptNameEl.title = data.scriptPath || data.scriptName;
+    }
+    if (data.defaultProxyGroup) {
+      defaultProxyGroup = data.defaultProxyGroup;
     }
     if (Array.isArray(data.targets)) {
       renderTargetOptions(data.targets);
@@ -973,8 +977,8 @@ async function addWhitelistRule() {
     msgEl.className = "form-msg text-sage";
     msgEl.textContent = res.message || "已添加到扩展脚本";
     valueInput.value = "";
-    const toastMsg = res.duplicate
-      ? "该规则已存在"
+    const toastMsg = (res.duplicate || res.alreadyExists)
+      ? (res.reloaded ? "该规则已存在，已同步并热重载生效" : "该规则已存在")
       : (res.reloaded ? "已加入白名单并热重载生效" : "白名单规则已写入扩展脚本");
     showToast(toastMsg, "ok");
     fetchWhitelist();
@@ -996,6 +1000,7 @@ async function removeWhitelistRule(type, value, target) {
     });
     showToast(res.message || "已移除白名单规则", "ok");
     fetchWhitelist();
+    fetchRules();
     pollSystemAndMeta();
   } catch (e) {
     showToast("移除失败: " + e.message, "err");
