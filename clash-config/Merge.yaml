@@ -1,0 +1,15 @@
+# Profile Enhancement Merge Template for Clash Verge
+# 通用跨机模板：开启节点记忆 + TUN (gvisor) 模式（不写死特定机器的局域网网段）
+# 分流规则与动态策略组（🚀 主代理 / 🤖 AI / Google，美国优先）统一在 Script.js 中维护
+
+profile:
+  store-selected: true
+
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  strict-route: false
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53

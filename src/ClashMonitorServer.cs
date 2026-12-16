@@ -25,7 +25,7 @@ public class ClashMonitorServer
     private volatile bool _running;
     private Thread _listenThread;
 
-    private const string FallbackProxyGroup = "🔰 选择节点";
+    private const string FallbackProxyGroup = "🚀 主代理";
 
     private static readonly HashSet<string> KnownRuleTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {

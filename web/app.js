@@ -1,4 +1,5 @@
-const PROXY_GROUP = "🔰 选择节点";
+let activeProxyGroup = "🚀 主代理";
+const PREFERRED_PROXY_GROUPS = ["🚀 主代理", "🔰 选择节点", "Proxy", "PROXY", "节点选择"];
 const MAX_POINTS = 60;
 const CONN_PAGE_STEP = 40;
 const RULES_PAGE_STEP = 50;
@@ -19,7 +20,7 @@ let latestConnections = [];
 let latestProxies = null;
 let latestRules = [];
 let latestWhitelistRules = [];
-let defaultProxyGroup = PROXY_GROUP;
+let defaultProxyGroup = activeProxyGroup;
 
 let lastDownTotal = null;
 let lastUpTotal = null;
@@ -584,11 +585,33 @@ function delayColorClass(delay) {
   return "text-crimson";
 }
 
+function resolveActiveProxyGroup(proxies) {
+  if (!proxies || typeof proxies !== "object") return activeProxyGroup;
+  const candidates = [defaultProxyGroup, ...PREFERRED_PROXY_GROUPS];
+  for (const name of candidates) {
+    if (name && proxies[name] && Array.isArray(proxies[name].all) && proxies[name].all.length > 0) {
+      return name;
+    }
+  }
+  const ignoreNames = new Set(["GLOBAL", "DIRECT", "REJECT", "PASS", "COMPATIBLE"]);
+  for (const [name, obj] of Object.entries(proxies)) {
+    if (ignoreNames.has(name) || !obj || obj.type !== "Selector" || !Array.isArray(obj.all)) continue;
+    const nonBuiltin = obj.all.filter((n) => n !== "DIRECT" && n !== "REJECT" && n !== "PASS");
+    if (nonBuiltin.length > 0) return name;
+  }
+  if (proxies.GLOBAL) return "GLOBAL";
+  return activeProxyGroup;
+}
+
 async function fetchProxies() {
   try {
     const data = await apiJson("/api/mihomo/proxies");
     latestProxies = data.proxies || {};
-    const group = latestProxies[PROXY_GROUP];
+    activeProxyGroup = resolveActiveProxyGroup(latestProxies);
+    const groupHintEl = document.getElementById("activeProxyGroupName");
+    if (groupHintEl) groupHintEl.textContent = activeProxyGroup;
+
+    const group = latestProxies[activeProxyGroup];
     if (!group) return;
 
     const currentNodeEl = document.getElementById("currentNode");
@@ -609,7 +632,7 @@ async function fetchProxies() {
 }
 
 function renderNodesGrid() {
-  const group = latestProxies && latestProxies[PROXY_GROUP];
+  const group = latestProxies && latestProxies[activeProxyGroup];
   const grid = document.getElementById("nodesGrid");
   const summaryEl = document.getElementById("nodesSummary");
   if (!group) {
@@ -677,7 +700,7 @@ function renderNodesGrid() {
 
 async function selectNode(nodeName) {
   try {
-    await fetch("/api/mihomo/proxies/" + encodeURIComponent(PROXY_GROUP), {
+    await fetch("/api/mihomo/proxies/" + encodeURIComponent(activeProxyGroup), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: nodeName })
@@ -700,7 +723,7 @@ async function testNodeDelay(nodeName) {
 }
 
 async function testCurrentNodeDelay() {
-  const group = latestProxies && latestProxies[PROXY_GROUP];
+  const group = latestProxies && latestProxies[activeProxyGroup];
   if (!group || !group.now) return;
   const delayEl = document.getElementById("currentNodeDelay");
   delayEl.textContent = "测速中...";
@@ -710,7 +733,7 @@ async function testCurrentNodeDelay() {
 }
 
 async function testAllNodes() {
-  const group = latestProxies && latestProxies[PROXY_GROUP];
+  const group = latestProxies && latestProxies[activeProxyGroup];
   if (!group || !group.all) return;
   const btn = document.getElementById("btnTestAll");
   btn.disabled = true;
@@ -819,7 +842,7 @@ function renderWhitelistGroups() {
     const chips = list.map((item) => {
       const targetText = item.target || "";
       const isDirect = targetText === "DIRECT" || targetText.startsWith("DIRECT,");
-      const showTarget = targetText && targetText !== defaultProxyGroup && targetText !== PROXY_GROUP;
+      const showTarget = targetText && targetText !== defaultProxyGroup && targetText !== activeProxyGroup;
       const targetBadge = showTarget
         ? `<span class="rule-chip-target ${isDirect ? "is-direct" : ""}" title="出口策略: ${escapeHtml(targetText)}">${escapeHtml(targetText)}</span>`
         : "";
