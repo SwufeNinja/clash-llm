@@ -14,7 +14,11 @@ const PROXY = "🚀 主代理";
 const AI_PROXY = "🤖 AI / Google";
 
 const myRules = [
-  // === 1. 最高优先级：Antigravity 与 Google AI / Google 核心（美国优先）===
+  // === 0. 局域网与私有地址最高优先级直连（防止进程规则误代理内网）===
+  `GEOSITE,private,DIRECT`,
+  `GEOIP,PRIVATE,DIRECT,no-resolve`,
+
+  // === 1. 高优先级：Antigravity 与 Google AI / Google 核心（美国优先）===
   `PROCESS-NAME,Antigravity.exe,${AI_PROXY}`,
   `PROCESS-NAME,language_server.exe,${AI_PROXY}`,
   `DOMAIN-SUFFIX,antigravity.google,${AI_PROXY}`,
@@ -33,9 +37,7 @@ const myRules = [
   // === 2. 监控台自定义规则区（优先级高于默认国内外规则）===
   // === Clash Monitor Rules End ===
 
-  // === 3. 局域网与国内可访问网站强制直连 (DIRECT) ===
-  `GEOSITE,private,DIRECT`,
-  `GEOIP,PRIVATE,DIRECT,no-resolve`,
+  // === 3. 国内可访问网站强制直连 (DIRECT) ===
   `GEOSITE,cn,DIRECT`,
   `GEOSITE,apple-cn,DIRECT`,
   `DOMAIN-SUFFIX,deepseek.com,DIRECT`,
@@ -125,6 +127,41 @@ function sanitizeRules(rules, validTargets, fallbackTarget) {
     out.push(parts.join(","));
   }
   return out;
+}
+
+function buildFakeIpWhitelist(rules) {
+  const directTargets = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS"]);
+  const trailingFlags = new Set(["no-resolve", "src"]);
+  const entries = [];
+
+  for (let i = 0; i < rules.length; i++) {
+    const raw = rules[i];
+    if (typeof raw !== "string") continue;
+    const parts = raw.split(",").map((s) => s.trim());
+    if (parts.length < 3) continue;
+
+    let targetIdx = parts.length - 1;
+    while (targetIdx > 1 && trailingFlags.has(parts[targetIdx].toLowerCase())) {
+      targetIdx--;
+    }
+    const target = parts[targetIdx];
+    if (!target || directTargets.has(target.toUpperCase())) continue;
+
+    const rType = parts[0].toUpperCase();
+    const rVal = parts[1];
+    if (!rVal) continue;
+
+    if (rType === "DOMAIN-SUFFIX") {
+      entries.push("+." + rVal.replace(/^\.+/, ""));
+    } else if (rType === "DOMAIN") {
+      entries.push(rVal);
+    } else if (rType === "GEOSITE") {
+      entries.push("geosite:" + rVal);
+    } else if (rType === "DOMAIN-KEYWORD") {
+      entries.push("*" + rVal + "*");
+    }
+  }
+  return uniqueList(entries);
 }
 
 function main(config, profileName) {
@@ -298,10 +335,22 @@ function main(config, profileName) {
     const fallbackTarget = validTargets.has(PROXY) ? PROXY : "DIRECT";
     config.rules = sanitizeRules(myRules, validTargets, fallbackTarget);
 
-    // 关闭订阅自带的 DoT 并发短连接，改为纯 UDP（保留原订阅 nameserver-policy 保证节点正常解析）
-    if (config.dns) {
-      config.dns["default-nameserver"] = ["223.5.5.5", "119.29.29.29"];
-      config.dns["nameserver"] = ["223.5.5.5", "119.29.29.29"];
+    // 统一 DNS 配置：纯 UDP + Fake-IP 白名单模式
+    // 仅对走代理的海外/AI 域名下发 Fake-IP，国内站点及未列入规则的域名全部返回真实 IP（防 SSRF 误拦截）
+    if (!config.dns || typeof config.dns !== "object") {
+      config.dns = {};
+    }
+    config.dns.enable = true;
+    config.dns["enhanced-mode"] = "fake-ip";
+    if (!config.dns["fake-ip-range"]) {
+      config.dns["fake-ip-range"] = "198.18.0.1/16";
+    }
+    config.dns["default-nameserver"] = ["223.5.5.5", "119.29.29.29"];
+    config.dns["nameserver"] = ["223.5.5.5", "119.29.29.29"];
+    const fakeIpWhitelist = buildFakeIpWhitelist(config.rules);
+    if (fakeIpWhitelist.length > 0) {
+      config.dns["fake-ip-filter-mode"] = "whitelist";
+      config.dns["fake-ip-filter"] = fakeIpWhitelist;
     }
 
     return config;
