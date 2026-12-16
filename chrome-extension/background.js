@@ -48,10 +48,13 @@ async function quickAddUrlToProxy(rawUrl, tabId, shouldReloadTab) {
   }
 
   const rootDomain = extractRootDomain(host);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
   try {
     const resp = await fetch(`${CLASH_MONITOR_API}/api/whitelist`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         type: "DOMAIN-SUFFIX",
         value: rootDomain,
@@ -74,10 +77,13 @@ async function quickAddUrlToProxy(rawUrl, tabId, shouldReloadTab) {
     }
   } catch (err) {
     flashBadge(tabId, "!", "#C94A38");
+    const detail = err && err.name === "AbortError" ? "请求超时 (10s)" : err.message;
     notify(
       "连接 Clash 监控服务失败",
-      `请确认 ClashMonitor.exe 正在运行 (127.0.0.1:17890)。\n详情: ${err.message}`
+      `请确认 ClashMonitor.exe 正在运行 (127.0.0.1:17890)。\n详情: ${detail}`
     );
+  } finally {
+    clearTimeout(timer);
   }
 }
 

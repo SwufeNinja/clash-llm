@@ -54,8 +54,12 @@ function Load-TemplateContent([string]$RelativePath) {
     $url = "$($RawBaseUrl.TrimEnd('/'))/$urlPath"
     Write-Info "本地未找到 $RelativePath，正在从 GitHub 下载: $url"
     $wc = New-Object System.Net.WebClient
-    $wc.Encoding = [System.Text.Encoding]::UTF8
-    return $wc.DownloadString($url)
+    try {
+        $wc.Encoding = [System.Text.Encoding]::UTF8
+        return $wc.DownloadString($url)
+    } finally {
+        $wc.Dispose()
+    }
 }
 
 function Extract-MonitorCustomRules([string]$OldScriptContent) {
@@ -233,8 +237,11 @@ if ($ApplyMerge -or $mergeIsBlank) {
     if ($cidrsToKeep.Count -gt 0) {
         $finalMerge += "  route-exclude-address:`n"
         foreach ($c in $cidrsToKeep) { $finalMerge += "    - $c`n" }
-        $finalMerge += "  inet4-route-exclude-address:`n"
-        foreach ($c in $cidrsToKeep) { $finalMerge += "    - $c`n" }
+        $ipv4Cidrs = @($cidrsToKeep | Where-Object { $_ -notmatch ':' })
+        if ($ipv4Cidrs.Count -gt 0) {
+            $finalMerge += "  inet4-route-exclude-address:`n"
+            foreach ($c in $ipv4Cidrs) { $finalMerge += "    - $c`n" }
+        }
     }
 
     if ($DryRun) {

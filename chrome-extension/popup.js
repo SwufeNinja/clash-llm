@@ -14,6 +14,7 @@ const elPillExact = document.getElementById("pillExact");
 const elPillRootVal = document.getElementById("pillRootVal");
 const elPillExactVal = document.getElementById("pillExactVal");
 const elRuleType = document.getElementById("ruleType");
+const elRuleTarget = document.getElementById("ruleTarget");
 const elDomainInput = document.getElementById("domainInput");
 const elBtnAdd = document.getElementById("btnAddProxy");
 const elSecondaryActions = document.getElementById("secondaryActions");
@@ -30,6 +31,31 @@ function showFeedback(text, isError) {
 function clearFeedback() {
   elFeedback.className = "feedback hidden";
   elFeedback.textContent = "";
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 8000);
+  try {
+    return await fetch(url, { ...(options || {}), signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function renderTargetOptions(targets) {
+  if (!elRuleTarget || !Array.isArray(targets) || targets.length === 0) return;
+  const prev = elRuleTarget.value;
+  elRuleTarget.innerHTML = "";
+  for (const t of targets) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = t.label || t.value || t.id;
+    elRuleTarget.appendChild(opt);
+  }
+  if (prev && targets.some((t) => t.id === prev)) {
+    elRuleTarget.value = prev;
+  }
 }
 
 function selectScope(mode) {
@@ -72,12 +98,20 @@ function renderRecentRules(recentRules) {
     left.appendChild(tag);
     left.appendChild(val);
 
+    if (item.target) {
+      const tBadge = document.createElement("span");
+      tBadge.className = "recent-target" + (item.target === "DIRECT" ? " is-direct" : "");
+      tBadge.textContent = item.target;
+      tBadge.title = `出口: ${item.target}`;
+      left.appendChild(tBadge);
+    }
+
     const delBtn = document.createElement("button");
     delBtn.className = "recent-del";
     delBtn.type = "button";
     delBtn.textContent = "×";
     delBtn.title = `从白名单移除 ${item.value}`;
-    delBtn.addEventListener("click", () => handleRemoveRule(item.type, item.value, false));
+    delBtn.addEventListener("click", () => handleRemoveRule(item.type, item.value, item.target || "", false));
 
     row.appendChild(left);
     row.appendChild(delBtn);
@@ -85,17 +119,21 @@ function renderRecentRules(recentRules) {
   }
 }
 
-async function fetchStatus() {
-  clearFeedback();
+async function fetchStatus(preserveFeedback) {
+  if (!preserveFeedback) clearFeedback();
   try {
     const q = currentHost ? `?host=${encodeURIComponent(currentHost)}` : "";
-    const resp = await fetch(`${CLASH_MONITOR_API}/api/whitelist/check${q}`, { cache: "no-store" });
+    const resp = await fetchWithTimeout(`${CLASH_MONITOR_API}/api/whitelist/check${q}`, { cache: "no-store" }, 6000);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     latestCheck = data;
 
     elOfflineBanner.classList.add("hidden");
     elBtnAdd.disabled = false;
+
+    if (Array.isArray(data.targets)) {
+      renderTargetOptions(data.targets);
+    }
 
     const nodeText = data.selectedNode ? `当前节点: ${data.selectedNode}` : "已连接 Clash 监控服务";
     elNodeInfo.textContent = nodeText;
@@ -109,7 +147,8 @@ async function fetchStatus() {
     } else if (data.inProxy) {
       elStatusBadge.textContent = "已走代理";
       elStatusBadge.className = "status-badge badge-proxy";
-      elMatchedInfo.textContent = `已命中代理规则：${data.matchedRule || "白名单"}`;
+      const targetSuffix = data.matchedTarget ? ` → ${data.matchedTarget}` : "";
+      elMatchedInfo.textContent = `已命中代理规则：${data.matchedRule || "白名单"}${targetSuffix}`;
       elMatchedInfo.classList.remove("hidden");
       elSecondaryActions.classList.remove("hidden");
 
@@ -120,6 +159,18 @@ async function fetchStatus() {
         elBtnRemoveRule.classList.add("hidden");
         elBtnAdd.textContent = "⚡ 仍单独加入并强刷页面";
       }
+    } else if (data.matchedExplicitDirect) {
+      elStatusBadge.textContent = "显式直连";
+      elStatusBadge.className = "status-badge badge-direct";
+      elMatchedInfo.textContent = `已命中直连规则：${data.matchedRule || "DIRECT"}`;
+      elMatchedInfo.classList.remove("hidden");
+      elSecondaryActions.classList.remove("hidden");
+      if (data.matchedInScript && Array.isArray(data.removableRules) && data.removableRules.length > 0) {
+        elBtnRemoveRule.classList.remove("hidden");
+      } else {
+        elBtnRemoveRule.classList.add("hidden");
+      }
+      elBtnAdd.textContent = "⚡ 一键加入代理并刷新";
     } else {
       elStatusBadge.textContent = "当前直连";
       elStatusBadge.className = "status-badge badge-direct";
@@ -141,6 +192,7 @@ async function fetchStatus() {
 async function handleAddRule() {
   const type = elRuleType.value;
   const value = elDomainInput.value.trim();
+  const target = elRuleTarget ? elRuleTarget.value : "PROXY";
   if (!value) {
     showFeedback("请输入要加入代理的域名。", true);
     elDomainInput.focus();
@@ -153,23 +205,24 @@ async function handleAddRule() {
   clearFeedback();
 
   try {
-    const resp = await fetch(`${CLASH_MONITOR_API}/api/whitelist`, {
+    const resp = await fetchWithTimeout(`${CLASH_MONITOR_API}/api/whitelist`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         type,
         value,
+        target,
         autoReload: true,
         closeHost: currentHost || value
       })
-    });
+    }, 10000);
     const data = await resp.json();
     if (!resp.ok || !data.ok) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
 
     showFeedback(data.message || "已加入代理并生效。", false);
-    await fetchStatus();
+    await fetchStatus(true);
 
     const shouldReload = currentTab && currentTab.id && currentHost && !isLocalOrPrivateHost(currentHost);
     if (shouldReload) {
@@ -187,25 +240,26 @@ async function handleAddRule() {
   }
 }
 
-async function handleRemoveRule(type, value, reloadCurrentTab) {
+async function handleRemoveRule(type, value, target, reloadCurrentTab) {
   clearFeedback();
   try {
-    const resp = await fetch(`${CLASH_MONITOR_API}/api/whitelist/remove`, {
+    const resp = await fetchWithTimeout(`${CLASH_MONITOR_API}/api/whitelist/remove`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         type,
         value,
+        target: target || "",
         autoReload: true,
         closeHost: currentHost || value
       })
-    });
+    }, 10000);
     const data = await resp.json();
     if (!resp.ok || !data.ok) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
     showFeedback(data.message || "已移出代理白名单。", false);
-    await fetchStatus();
+    await fetchStatus(true);
     if (reloadCurrentTab && currentTab && currentTab.id) {
       setTimeout(() => {
         chrome.tabs.reload(currentTab.id, { bypassCache: true });
@@ -261,7 +315,7 @@ elBtnReloadTab.addEventListener("click", () => {
 elBtnRemoveRule.addEventListener("click", () => {
   if (latestCheck && Array.isArray(latestCheck.removableRules) && latestCheck.removableRules.length > 0) {
     const target = latestCheck.removableRules[0];
-    handleRemoveRule(target.type, target.value, true);
+    handleRemoveRule(target.type, target.value, target.target || "", true);
   }
 });
 document.getElementById("btnDashboard").addEventListener("click", () => {

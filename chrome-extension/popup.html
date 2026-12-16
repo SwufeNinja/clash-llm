@@ -20,7 +20,7 @@
 
     <div id="offlineBanner" class="banner banner-error hidden">
       <div class="banner-title">未连接到 ClashMonitor 本地服务</div>
-      <div class="banner-desc">请先运行 <code>e:\clash-llm\ClashMonitor.exe</code>（端口 17890）。</div>
+      <div class="banner-desc">请先运行 <code>ClashMonitor.exe</code>（默认监听 127.0.0.1:17890）。</div>
       <button id="btnRetry" class="btn-outline btn-sm">重试连接</button>
     </div>
 
@@ -55,6 +55,13 @@
         <input id="domainInput" type="text" class="domain-input" placeholder="输入域名，例如 example.com" spellcheck="false" autocomplete="off">
       </div>
 
+      <div class="target-row">
+        <label class="target-label" for="ruleTarget">出口策略</label>
+        <select id="ruleTarget" class="select-target" title="选择规则出口策略">
+          <option value="PROXY">🚀 主代理 (默认代理)</option>
+        </select>
+      </div>
+
       <div class="actions">
         <button id="btnAddProxy" class="btn-primary" type="button">
           ⚡ 一键加入代理并刷新
@@ -70,7 +77,7 @@
 
     <section class="card recent-card" id="recentCard">
       <div class="recent-header">
-        <span class="label">白名单末尾规则</span>
+        <span class="label">最近自定义规则</span>
         <span class="hint">点击 × 可快速移除</span>
       </div>
       <div id="recentList" class="recent-list">

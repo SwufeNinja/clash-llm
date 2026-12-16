@@ -1,19 +1,51 @@
 let activeProxyGroup = "🚀 主代理";
+let selectedNodesGroup = null;
 const PREFERRED_PROXY_GROUPS = ["🚀 主代理", "🔰 选择节点", "Proxy", "PROXY", "节点选择"];
+const AI_GROUP_CANDIDATES = ["🤖 AI / Google", "AI / Google", "AI"];
+const PRIORITY_GROUP_ORDER = [
+  "🚀 主代理",
+  "🤖 AI / Google",
+  "⚡ AI 故障转移",
+  "🇺🇸 美国自动",
+  "🇸🇬 新加坡自动"
+];
 const MAX_POINTS = 60;
 const CONN_PAGE_STEP = 40;
 const RULES_PAGE_STEP = 50;
+const DELAY_TEST_CONCURRENCY = 6;
+
+const MULTI_PART_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
+  "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+  "com.hk", "org.hk", "edu.hk", "gov.hk",
+  "com.tw", "org.tw", "edu.tw", "gov.tw", "idv.tw",
+  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+  "co.kr", "or.kr", "go.kr", "ac.kr",
+  "com.au", "net.au", "org.au", "edu.au",
+  "com.sg", "org.sg", "edu.sg",
+  "com.br", "com.mx", "com.tr", "com.ua", "com.vn", "com.my", "com.ph", "com.ar",
+  "co.in", "co.nz", "co.id", "co.th", "co.za", "co.il",
+  "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app",
+  "workers.dev", "onrender.com", "herokuapp.com", "appspot.com",
+  "blogspot.com", "wordpress.com"
+]);
 
 let isPaused = false;
+let isPollingLive = false;
+let wasPipeDisconnected = false;
+let currentMode = "";
 let currentTab = "connections";
 let connFilter = "all";
 let connDisplayLimit = CONN_PAGE_STEP;
+let lastConnFilteredCount = 0;
 
 let nodeFilter = "all";
 let nodeSortByDelay = false;
+let isTestingAllNodes = false;
 
 let liveRuleFilter = "all";
 let liveRuleDisplayLimit = RULES_PAGE_STEP;
+let lastRulesFilteredCount = 0;
 let allGroupsExpanded = false;
 
 let latestConnections = [];
@@ -76,11 +108,39 @@ function isDirectChain(chains) {
   return chains[0] === "DIRECT" || chains[chains.length - 1] === "DIRECT";
 }
 
+function isIpOrLocalHost(host) {
+  if (!host) return true;
+  const h = host.toLowerCase().trim();
+  if (!h || h === "localhost" || h.endsWith(".local") || h.endsWith(".localhost")) return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;
+  if (h.includes(":") || h.startsWith("[")) return true;
+  return !h.includes(".");
+}
+
+function extractRootDomain(host) {
+  const clean = (host || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!clean || isIpOrLocalHost(clean)) return clean;
+  const parts = clean.split(".").filter(Boolean);
+  if (parts.length <= 2) return clean;
+  const lastTwo = parts.slice(-2).join(".");
+  if (MULTI_PART_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return lastTwo;
+}
+
 async function apiJson(url, options) {
   const res = await fetch(url, options);
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(text || "HTTP " + res.status);
+    let errMsg = text || ("HTTP " + res.status);
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && (parsed.error || parsed.message)) {
+        errMsg = parsed.error || parsed.message;
+      }
+    } catch {}
+    throw new Error(errMsg);
   }
   return text ? JSON.parse(text) : {};
 }
@@ -152,12 +212,17 @@ function togglePause() {
   label.textContent = isPaused ? "恢复刷新" : "暂停刷新";
   btn.classList.toggle("is-active", isPaused);
   pulse.classList.toggle("paused", isPaused);
+  if (!isPaused) {
+    lastSampleTime = null;
+    pollLive();
+  }
 }
 
 /* ---------- Polling: Connections & Traffic ---------- */
 
 async function pollLive() {
-  if (isPaused) return;
+  if (isPaused || document.hidden || isPollingLive) return;
+  isPollingLive = true;
   try {
     const data = await apiJson("/api/mihomo/connections");
     const now = Date.now();
@@ -168,8 +233,10 @@ async function pollLive() {
     let upSpeed = 0;
     if (lastSampleTime !== null && now > lastSampleTime) {
       const dt = (now - lastSampleTime) / 1000;
-      downSpeed = Math.max(0, (downTotal - lastDownTotal) / dt);
-      upSpeed = Math.max(0, (upTotal - lastUpTotal) / dt);
+      if (dt > 0 && dt < 15) {
+        downSpeed = Math.max(0, (downTotal - lastDownTotal) / dt);
+        upSpeed = Math.max(0, (upTotal - lastUpTotal) / dt);
+      }
     }
     lastDownTotal = downTotal;
     lastUpTotal = upTotal;
@@ -194,9 +261,17 @@ async function pollLive() {
     if (currentTab === "processes") renderProcessSummary();
 
     document.getElementById("pipeStatusDot").className = "dot dot-ok";
+    if (wasPipeDisconnected) {
+      wasPipeDisconnected = false;
+      pollSystemAndMeta();
+      fetchProxies();
+    }
   } catch (err) {
+    wasPipeDisconnected = true;
     document.getElementById("pipeStatusDot").className = "dot dot-err";
     document.getElementById("mihomoVersion").textContent = "管道断开: " + err.message;
+  } finally {
+    isPollingLive = false;
   }
 }
 
@@ -387,6 +462,7 @@ function renderConnections() {
 
   const tbody = document.getElementById("connTableBody");
   const footer = document.getElementById("connTableFooter");
+  lastConnFilteredCount = filtered.length;
 
   if (filtered.length === 0) {
     tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">当前没有匹配的活跃连接</td></tr>';
@@ -398,13 +474,22 @@ function renderConnections() {
   tbody.innerHTML = visible.map((c) => {
     const m = c.metadata || {};
     const direct = isDirectChain(c.chains);
-    const host = m.host || m.destinationIP || "--";
+    const rawHost = m.host || "";
+    const host = rawHost || m.destinationIP || "--";
     const target = host + (m.destinationPort ? ":" + m.destinationPort : "");
     const proc = m.process || "(系统/未知)";
     const ruleText = c.rulePayload ? `${c.rule}(${c.rulePayload})` : (c.rule || "--");
     const chainLabel = direct
       ? '<span class="badge badge-direct">原生 · DIRECT</span>'
       : `<span class="badge badge-proxy">代理 · ${escapeHtml((c.chains || [])[0] || "PROXY")}</span>`;
+
+    let quickBtn = "";
+    if (rawHost && !isIpOrLocalHost(rawHost)) {
+      const rootDomain = extractRootDomain(rawHost);
+      quickBtn = direct
+        ? `<button class="btn-xs btn-xs-proxy" type="button" data-route-host="${escapeHtml(rawHost)}" data-route-target="PROXY" title="将 ${escapeHtml(rootDomain)} 加入代理白名单并立即生效">+代理</button>`
+        : `<button class="btn-xs btn-xs-direct" type="button" data-route-host="${escapeHtml(rawHost)}" data-route-target="DIRECT" title="将 ${escapeHtml(rootDomain)} 设为强制直连并立即生效">改直连</button>`;
+    }
 
     return `
       <tr>
@@ -414,7 +499,7 @@ function renderConnections() {
         <td class="rule-cell" title="${escapeHtml(ruleText)}">${escapeHtml(ruleText)}</td>
         <td class="traffic-cell"><span class="text-sage">↓${fmtBytes(c.download)}</span><span class="text-terracotta">↑${fmtBytes(c.upload)}</span></td>
         <td class="muted num-cell">${fmtDuration(c.start)}</td>
-        <td class="col-action"><button class="btn-xs" type="button" data-close-id="${escapeHtml(c.id)}">断开</button></td>
+        <td class="col-action"><div class="action-btn-group">${quickBtn}<button class="btn-xs" type="button" data-close-id="${escapeHtml(c.id)}">断开</button></div></td>
       </tr>
     `;
   }).join("");
@@ -428,6 +513,30 @@ function renderConnections() {
     document.getElementById("btnConnAll").textContent = hasMore ? "展开全部" : "收起至前 " + CONN_PAGE_STEP + " 条";
   } else {
     footer.classList.add("hidden");
+  }
+}
+
+async function quickRouteHost(rawHost, targetChoice) {
+  const rootDomain = extractRootDomain(rawHost);
+  if (!rootDomain) return;
+  try {
+    const res = await apiJson("/api/whitelist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "DOMAIN-SUFFIX",
+        value: rootDomain,
+        target: targetChoice,
+        autoReload: true,
+        closeHost: rawHost
+      })
+    });
+    showToast(res.message || `已将 ${rootDomain} 设为 ${targetChoice}`, "ok");
+    fetchWhitelist();
+    fetchRules();
+    pollLive();
+  } catch (e) {
+    showToast("添加规则失败: " + e.message, "err");
   }
 }
 
@@ -480,7 +589,7 @@ function renderProcessSummary() {
     const allHosts = Array.from(r.hosts);
     const sampleHosts = allHosts.slice(0, 3).join(", ") + (allHosts.length > 3 ? ` 等 ${allHosts.length} 个` : "");
     return `
-      <tr>
+      <tr class="proc-row-clickable" data-filter-proc="${escapeHtml(r.proc)}" title="点击在实时连接中筛选 ${escapeHtml(r.proc)}">
         <td class="proc-cell">${escapeHtml(r.proc)}</td>
         <td>${tag}</td>
         <td class="num-cell"><strong class="text-sage">${r.proxyCnt}</strong></td>
@@ -495,7 +604,7 @@ function renderProcessSummary() {
 
 async function closeConnection(id) {
   try {
-    await fetch("/api/mihomo/connections/" + encodeURIComponent(id), { method: "DELETE" });
+    await apiJson("/api/mihomo/connections/" + encodeURIComponent(id), { method: "DELETE" });
     showToast("已断开该连接", "ok");
     pollLive();
   } catch (e) {
@@ -506,7 +615,7 @@ async function closeConnection(id) {
 async function closeAllConnections() {
   if (!confirm("确定要断开当前所有活跃连接吗？")) return;
   try {
-    await fetch("/api/mihomo/connections", { method: "DELETE" });
+    await apiJson("/api/mihomo/connections", { method: "DELETE" });
     showToast("已断开所有活跃连接", "ok");
     pollLive();
   } catch (e) {
@@ -516,7 +625,37 @@ async function closeAllConnections() {
 
 /* ---------- System Info & Config ---------- */
 
+function updateModeButtons(mode) {
+  const normalized = (mode || "").toLowerCase();
+  currentMode = normalized;
+  document.querySelectorAll("#modeSwitcher .mode-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === normalized);
+  });
+}
+
+async function switchClashMode(mode) {
+  if (!mode || mode === currentMode) return;
+  const btns = document.querySelectorAll("#modeSwitcher .mode-btn");
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    await apiJson("/api/mihomo/configs", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode })
+    });
+    updateModeButtons(mode);
+    const labelMap = { rule: "规则模式", global: "全局模式", direct: "直连模式" };
+    showToast("已切换为 " + (labelMap[mode] || mode), "ok");
+    pollLive();
+  } catch (e) {
+    showToast("切换模式失败: " + e.message, "err");
+  } finally {
+    btns.forEach((b) => { b.disabled = false; });
+  }
+}
+
 async function pollSystemAndMeta() {
+  if (document.hidden) return;
   try {
     const [sys, ver, cfg] = await Promise.all([
       apiJson("/api/system"),
@@ -528,8 +667,7 @@ async function pollSystemAndMeta() {
       document.getElementById("mihomoVersion").textContent = "Mihomo " + ver.version + " · 命名管道已连通";
     }
     if (cfg && cfg.mode) {
-      const modeMap = { rule: "规则模式 (rule)", global: "全局模式 (global)", direct: "直连模式 (direct)" };
-      document.getElementById("modeBadge").textContent = modeMap[cfg.mode] || ("模式: " + cfg.mode);
+      updateModeButtons(cfg.mode);
     }
 
     const tunEl = document.getElementById("tunBadge");
@@ -578,6 +716,27 @@ function getLastDelay(node) {
   return node.history[node.history.length - 1].delay || 0;
 }
 
+function resolveLeafNode(proxies, startName) {
+  if (!proxies || !startName) return { leafName: startName || "--", chain: [], delay: 0 };
+  const visited = new Set();
+  const chain = [];
+  let cur = startName;
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    chain.push(cur);
+    const obj = proxies[cur];
+    if (obj && obj.now && proxies[obj.now] && cur !== obj.now) {
+      cur = obj.now;
+    } else {
+      break;
+    }
+  }
+  const leafName = chain.length > 0 ? chain[chain.length - 1] : startName;
+  const leafObj = proxies[leafName];
+  const delay = getLastDelay(leafObj) || getLastDelay(proxies[startName]);
+  return { leafName, chain, delay };
+}
+
 function delayColorClass(delay) {
   if (delay <= 0) return "muted";
   if (delay < 250) return "text-sage";
@@ -603,28 +762,126 @@ function resolveActiveProxyGroup(proxies) {
   return activeProxyGroup;
 }
 
+function resolveAiProxyGroup(proxies) {
+  if (!proxies || typeof proxies !== "object") return null;
+  for (const name of AI_GROUP_CANDIDATES) {
+    if (proxies[name] && Array.isArray(proxies[name].all) && proxies[name].all.length > 0) {
+      return name;
+    }
+  }
+  return null;
+}
+
+function getOrderedProxyGroups(proxies) {
+  if (!proxies || typeof proxies !== "object") return [];
+  const groupTypes = new Set(["Selector", "URLTest", "Fallback", "LoadBalance"]);
+  const ignoreNames = new Set(["GLOBAL", "DIRECT", "REJECT", "PASS", "COMPATIBLE"]);
+  const available = [];
+
+  for (const [name, obj] of Object.entries(proxies)) {
+    if (ignoreNames.has(name) || !obj || !groupTypes.has(obj.type) || !Array.isArray(obj.all) || obj.all.length === 0) {
+      continue;
+    }
+    available.push(name);
+  }
+
+  available.sort((a, b) => {
+    const ia = PRIORITY_GROUP_ORDER.indexOf(a);
+    const ib = PRIORITY_GROUP_ORDER.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    const ta = proxies[a].type === "Selector" ? 0 : 1;
+    const tb = proxies[b].type === "Selector" ? 0 : 1;
+    if (ta !== tb) return ta - tb;
+    return a.localeCompare(b);
+  });
+
+  if (available.length === 0 && proxies.GLOBAL) {
+    available.push("GLOBAL");
+  }
+  return available;
+}
+
+function shortGroupType(type) {
+  const map = { Selector: "手选", URLTest: "自动", Fallback: "故障转移", LoadBalance: "均衡" };
+  return map[type] || type;
+}
+
+function renderProxyGroupsBar() {
+  const bar = document.getElementById("proxyGroupsBar");
+  if (!bar || !latestProxies) return;
+  const groups = getOrderedProxyGroups(latestProxies);
+  if (groups.length <= 1) {
+    bar.classList.add("hidden");
+    return;
+  }
+
+  if (!selectedNodesGroup || !latestProxies[selectedNodesGroup]) {
+    selectedNodesGroup = activeProxyGroup;
+  }
+
+  bar.classList.remove("hidden");
+  bar.innerHTML = groups.map((name) => {
+    const grp = latestProxies[name];
+    const resolved = resolveLeafNode(latestProxies, grp.now);
+    const isActive = name === selectedNodesGroup;
+    return `
+      <button class="group-pill ${isActive ? "active" : ""}" type="button" role="tab" aria-selected="${isActive}" data-group-name="${escapeHtml(name)}" title="${escapeHtml(name)} (${escapeHtml(grp.type)}) → ${escapeHtml(resolved.chain.join(" → "))}">
+        <span>${escapeHtml(name)}</span>
+        <span class="group-pill-type">${escapeHtml(shortGroupType(grp.type))}</span>
+        <span class="group-pill-now">${escapeHtml(resolved.leafName)}</span>
+      </button>
+    `;
+  }).join("");
+}
+
 async function fetchProxies() {
   try {
     const data = await apiJson("/api/mihomo/proxies");
     latestProxies = data.proxies || {};
     activeProxyGroup = resolveActiveProxyGroup(latestProxies);
+    if (!selectedNodesGroup || !latestProxies[selectedNodesGroup]) {
+      selectedNodesGroup = activeProxyGroup;
+    }
+
     const groupHintEl = document.getElementById("activeProxyGroupName");
     if (groupHintEl) groupHintEl.textContent = activeProxyGroup;
 
     const group = latestProxies[activeProxyGroup];
-    if (!group) return;
+    if (group) {
+      const resolved = resolveLeafNode(latestProxies, group.now);
+      const currentNodeEl = document.getElementById("currentNode");
+      currentNodeEl.textContent = resolved.leafName || group.now || "--";
+      currentNodeEl.title = resolved.chain.length > 1 ? resolved.chain.join(" → ") : (group.now || "--");
 
-    const currentNodeEl = document.getElementById("currentNode");
-    currentNodeEl.textContent = group.now || "--";
-    currentNodeEl.title = group.now || "--";
+      const delayEl = document.getElementById("currentNodeDelay");
+      delayEl.textContent = resolved.delay > 0 ? resolved.delay + " ms" : "--";
+      delayEl.className = delayColorClass(resolved.delay);
+    }
 
-    const curObj = latestProxies[group.now];
-    const curDelay = getLastDelay(curObj);
-    const delayEl = document.getElementById("currentNodeDelay");
-    delayEl.textContent = curDelay > 0 ? curDelay + " ms" : "--";
-    delayEl.className = delayColorClass(curDelay);
+    // Show 🤖 AI / Google live resolved node in KPI card when available
+    const aiGroupName = resolveAiProxyGroup(latestProxies);
+    const aiRow = document.getElementById("aiGroupStatusRow");
+    if (aiRow) {
+      if (aiGroupName && aiGroupName !== activeProxyGroup) {
+        const aiGrp = latestProxies[aiGroupName];
+        const aiRes = resolveLeafNode(latestProxies, aiGrp.now);
+        document.getElementById("aiCurrentNode").textContent = aiRes.leafName || aiGrp.now || "--";
+        const aiDelayEl = document.getElementById("aiCurrentDelay");
+        aiDelayEl.textContent = aiRes.delay > 0 ? aiRes.delay + " ms" : "--";
+        aiDelayEl.className = "kpi-ai-delay " + delayColorClass(aiRes.delay);
+        aiRow.dataset.groupName = aiGroupName;
+        aiRow.title = `${aiGroupName} → ${aiRes.chain.join(" → ")}（点击切换到该策略组）`;
+        aiRow.classList.remove("hidden");
+      } else {
+        aiRow.classList.add("hidden");
+      }
+    }
 
-    document.getElementById("tabCountNodes").textContent = (group.all || []).length;
+    const viewGroup = latestProxies[selectedNodesGroup] || group;
+    document.getElementById("tabCountNodes").textContent = viewGroup ? (viewGroup.all || []).length : 0;
+    renderProxyGroupsBar();
     renderNodesGrid();
   } catch (err) {
     console.error("Proxies fetch error:", err);
@@ -632,7 +889,10 @@ async function fetchProxies() {
 }
 
 function renderNodesGrid() {
-  const group = latestProxies && latestProxies[activeProxyGroup];
+  const targetGroupName = (selectedNodesGroup && latestProxies && latestProxies[selectedNodesGroup])
+    ? selectedNodesGroup
+    : activeProxyGroup;
+  const group = latestProxies && latestProxies[targetGroupName];
   const grid = document.getElementById("nodesGrid");
   const summaryEl = document.getElementById("nodesSummary");
   if (!group) {
@@ -640,22 +900,31 @@ function renderNodesGrid() {
     return;
   }
 
+  const isSelectable = group.type === "Selector";
   const q = (document.getElementById("nodeSearch").value || "").trim().toLowerCase();
   const allNames = group.all || [];
 
   let items = allNames.map((name, index) => {
     const node = latestProxies[name] || {};
+    const resolved = resolveLeafNode(latestProxies, name);
+    const isSubGroup = resolved.chain.length > 1;
     return {
       name,
       index,
       type: node.type || "--",
-      delay: getLastDelay(node),
+      delay: resolved.delay,
+      resolvedLeaf: isSubGroup ? resolved.leafName : "",
+      chainTitle: isSubGroup ? resolved.chain.join(" → ") : name,
       selected: name === group.now
     };
   });
 
   if (q) {
-    items = items.filter((it) => it.name.toLowerCase().includes(q) || it.type.toLowerCase().includes(q));
+    items = items.filter((it) =>
+      it.name.toLowerCase().includes(q) ||
+      it.type.toLowerCase().includes(q) ||
+      (it.resolvedLeaf && it.resolvedLeaf.toLowerCase().includes(q))
+    );
   }
   if (nodeFilter === "fast") {
     items = items.filter((it) => it.delay > 0 && it.delay < 250);
@@ -672,7 +941,10 @@ function renderNodesGrid() {
     });
   }
 
-  summaryEl.textContent = `共 ${allNames.length} 个节点，当前显示 ${items.length} 个 · 点击任意卡片即可实时切换出口`;
+  const modeHint = isSelectable
+    ? "点击任意卡片即可实时切换出口"
+    : `自动策略组 (${shortGroupType(group.type)})，点击卡片可单独测速`;
+  summaryEl.textContent = `策略组「${targetGroupName}」共 ${allNames.length} 个候选，当前显示 ${items.length} 个 · ${modeHint}`;
 
   if (items.length === 0) {
     grid.innerHTML = '<div class="empty-inline muted" style="grid-column: 1 / -1;">没有符合条件的节点</div>';
@@ -683,12 +955,16 @@ function renderNodesGrid() {
     const delayHtml = it.delay > 0
       ? `<span class="delay-pill ${delayColorClass(it.delay)}">${it.delay} ms</span>`
       : '<span class="muted">未测速</span>';
+    const subResolvedHtml = it.resolvedLeaf
+      ? `<div class="node-sub-resolved" title="${escapeHtml(it.chainTitle)}">→ ${escapeHtml(it.resolvedLeaf)}</div>`
+      : "";
     return `
-      <div class="node-card ${it.selected ? "selected" : ""}" data-node-name="${escapeHtml(it.name)}">
+      <div class="node-card ${it.selected ? "selected" : ""} ${isSelectable ? "" : "readonly"}" data-node-name="${escapeHtml(it.name)}" data-group-selectable="${isSelectable ? "1" : "0"}">
         <div class="node-card-top">
-          <span class="node-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+          <span class="node-name" title="${escapeHtml(it.chainTitle)}">${escapeHtml(it.name)}</span>
           ${it.selected ? '<span class="badge badge-proxy">使用中</span>' : ""}
         </div>
+        ${subResolvedHtml}
         <div class="node-meta">
           <span class="node-type">${escapeHtml(it.type)}</span>
           ${delayHtml}
@@ -699,13 +975,26 @@ function renderNodesGrid() {
 }
 
 async function selectNode(nodeName) {
+  const targetGroupName = (selectedNodesGroup && latestProxies && latestProxies[selectedNodesGroup])
+    ? selectedNodesGroup
+    : activeProxyGroup;
+  const group = latestProxies && latestProxies[targetGroupName];
+
+  if (group && group.type !== "Selector") {
+    showToast(`正在测速: ${nodeName}...`, "ok");
+    const delay = await testNodeDelay(nodeName);
+    await fetchProxies();
+    showToast(delay > 0 ? `${nodeName} 延迟 ${delay} ms` : `${nodeName} 测速超时`, delay > 0 ? "ok" : "err");
+    return;
+  }
+
   try {
-    await fetch("/api/mihomo/proxies/" + encodeURIComponent(activeProxyGroup), {
+    await apiJson("/api/mihomo/proxies/" + encodeURIComponent(targetGroupName), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: nodeName })
     });
-    showToast("已切换节点: " + nodeName, "ok");
+    showToast(`已切换「${targetGroupName}」→ ${nodeName}`, "ok");
     await fetchProxies();
   } catch (e) {
     showToast("切换节点失败: " + e.message, "err");
@@ -716,7 +1005,14 @@ async function testNodeDelay(nodeName) {
   const url = "/api/mihomo/proxies/" + encodeURIComponent(nodeName) + "/delay?timeout=5000&url=" + encodeURIComponent("https://www.gstatic.com/generate_204");
   try {
     const res = await apiJson(url);
-    return res.delay || 0;
+    const delay = res.delay || 0;
+    if (latestProxies && latestProxies[nodeName]) {
+      if (!Array.isArray(latestProxies[nodeName].history)) {
+        latestProxies[nodeName].history = [];
+      }
+      latestProxies[nodeName].history.push({ time: new Date().toISOString(), delay });
+    }
+    return delay;
   } catch {
     return 0;
   }
@@ -725,26 +1021,59 @@ async function testNodeDelay(nodeName) {
 async function testCurrentNodeDelay() {
   const group = latestProxies && latestProxies[activeProxyGroup];
   if (!group || !group.now) return;
+  const resolved = resolveLeafNode(latestProxies, group.now);
+  const target = resolved.leafName || group.now;
   const delayEl = document.getElementById("currentNodeDelay");
   delayEl.textContent = "测速中...";
   delayEl.className = "muted";
-  await testNodeDelay(group.now);
+  await testNodeDelay(target);
   await fetchProxies();
 }
 
 async function testAllNodes() {
-  const group = latestProxies && latestProxies[activeProxyGroup];
+  if (isTestingAllNodes) return;
+  const targetGroupName = (selectedNodesGroup && latestProxies && latestProxies[selectedNodesGroup])
+    ? selectedNodesGroup
+    : activeProxyGroup;
+  const group = latestProxies && latestProxies[targetGroupName];
   if (!group || !group.all) return;
+
   const btn = document.getElementById("btnTestAll");
-  btn.disabled = true;
-  btn.textContent = "批量测速中...";
-  const skip = new Set(["DIRECT", "REJECT"]);
+  const skip = new Set(["DIRECT", "REJECT", "PASS"]);
   const targets = group.all.filter((n) => !skip.has(n));
-  await Promise.all(targets.map((n) => testNodeDelay(n)));
-  await fetchProxies();
-  btn.disabled = false;
-  btn.textContent = "全部节点测速";
-  showToast("全部节点测速完成", "ok");
+  if (targets.length === 0) return;
+
+  isTestingAllNodes = true;
+  btn.disabled = true;
+  let completed = 0;
+  let cursor = 0;
+  btn.textContent = `测速中 0/${targets.length}`;
+
+  async function worker() {
+    while (cursor < targets.length) {
+      const idx = cursor++;
+      const name = targets[idx];
+      await testNodeDelay(name);
+      completed++;
+      btn.textContent = `测速中 ${completed}/${targets.length}`;
+      if (completed % 3 === 0 || completed === targets.length) {
+        renderNodesGrid();
+      }
+    }
+  }
+
+  try {
+    const workerCount = Math.min(DELAY_TEST_CONCURRENCY, targets.length);
+    const workers = [];
+    for (let i = 0; i < workerCount; i++) workers.push(worker());
+    await Promise.all(workers);
+    await fetchProxies();
+    showToast(`「${targetGroupName}」全部 ${targets.length} 个节点测速完成`, "ok");
+  } finally {
+    isTestingAllNodes = false;
+    btn.disabled = false;
+    btn.textContent = "全部节点测速";
+  }
 }
 
 /* ---------- Whitelist Categorization & Live Rules ---------- */
@@ -943,6 +1272,8 @@ function renderLiveRules() {
       return hay.includes(q);
     });
 
+  lastRulesFilteredCount = filtered.length;
+
   if (filtered.length === 0) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">没有匹配的生效规则</td></tr>';
     footer.classList.add("hidden");
@@ -1083,6 +1414,26 @@ function bindEvents() {
     if (e.key === "Enter") addWhitelistRule();
   });
 
+  // Mode switcher
+  document.querySelectorAll("#modeSwitcher .mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchClashMode(btn.dataset.mode));
+  });
+
+  // KPI shortcuts to Nodes tab
+  document.getElementById("activeProxyGroupName").addEventListener("click", () => {
+    selectedNodesGroup = activeProxyGroup;
+    switchTab("nodes");
+  });
+  const aiRow = document.getElementById("aiGroupStatusRow");
+  if (aiRow) {
+    aiRow.addEventListener("click", () => {
+      if (aiRow.dataset.groupName) {
+        selectedNodesGroup = aiRow.dataset.groupName;
+      }
+      switchTab("nodes");
+    });
+  }
+
   // Main tabs
   document.querySelectorAll(".tab").forEach((el) => {
     el.addEventListener("click", () => switchTab(el.dataset.tab));
@@ -1101,20 +1452,51 @@ function bindEvents() {
     renderConnections();
   });
   document.getElementById("btnConnAll").addEventListener("click", () => {
-    if (connDisplayLimit < latestConnections.length) {
-      connDisplayLimit = Math.max(latestConnections.length, 500);
+    if (connDisplayLimit < lastConnFilteredCount) {
+      connDisplayLimit = Math.max(lastConnFilteredCount, 500);
     } else {
       connDisplayLimit = CONN_PAGE_STEP;
     }
     renderConnections();
   });
   document.getElementById("connTableBody").addEventListener("click", (e) => {
+    const routeBtn = e.target.closest("[data-route-host]");
+    if (routeBtn) {
+      quickRouteHost(routeBtn.getAttribute("data-route-host"), routeBtn.getAttribute("data-route-target"));
+      return;
+    }
     const btn = e.target.closest("[data-close-id]");
     if (btn) closeConnection(btn.getAttribute("data-close-id"));
   });
 
-  // Processes search
+  // Processes search & click-to-filter jump
   document.getElementById("procSearch").addEventListener("input", renderProcessSummary);
+  document.getElementById("procTableBody").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-filter-proc]");
+    if (!row) return;
+    const procName = row.getAttribute("data-filter-proc");
+    if (!procName) return;
+    document.getElementById("connSearch").value = procName;
+    connFilter = "all";
+    connDisplayLimit = CONN_PAGE_STEP;
+    document.querySelectorAll("#connControls .pill").forEach((el) => {
+      el.classList.toggle("active", el.dataset.filter === "all");
+    });
+    switchTab("connections");
+  });
+
+  // Proxy group switcher in Nodes tab
+  document.getElementById("proxyGroupsBar").addEventListener("click", (e) => {
+    const pill = e.target.closest("[data-group-name]");
+    if (!pill) return;
+    selectedNodesGroup = pill.getAttribute("data-group-name");
+    const grp = latestProxies && latestProxies[selectedNodesGroup];
+    if (grp) {
+      document.getElementById("tabCountNodes").textContent = (grp.all || []).length;
+    }
+    renderProxyGroupsBar();
+    renderNodesGrid();
+  });
 
   // Nodes search, filters, sort & click delegation
   document.getElementById("nodeSearch").addEventListener("input", renderNodesGrid);
@@ -1171,8 +1553,8 @@ function bindEvents() {
     renderLiveRules();
   });
   document.getElementById("btnRulesAll").addEventListener("click", () => {
-    if (liveRuleDisplayLimit < latestRules.length) {
-      liveRuleDisplayLimit = Math.max(latestRules.length, 2000);
+    if (liveRuleDisplayLimit < lastRulesFilteredCount) {
+      liveRuleDisplayLimit = Math.max(lastRulesFilteredCount, 2000);
     } else {
       liveRuleDisplayLimit = RULES_PAGE_STEP;
     }
@@ -1198,13 +1580,22 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !isPaused) {
+      lastSampleTime = null;
+      pollLive();
+      pollSystemAndMeta();
+    }
+  });
+
   await Promise.all([pollSystemAndMeta(), fetchProxies(), fetchRules(), fetchWhitelist()]);
   await pollLive();
   runSplitProbe();
 
-  setInterval(pollLive, 1500);
+  setInterval(pollLive, 1000);
   setInterval(pollSystemAndMeta, 5000);
   setInterval(() => {
+    if (document.hidden) return;
     fetchProxies();
     fetchRules();
   }, 15000);

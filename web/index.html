@@ -37,7 +37,11 @@
               <span id="mihomoVersion">连接 Mihomo 管道中...</span>
             </span>
             <span class="sep" aria-hidden="true">/</span>
-            <span id="modeBadge" class="tag tag-neutral">模式: --</span>
+            <span id="modeSwitcher" class="mode-switcher" role="group" aria-label="代理模式切换">
+              <button class="mode-btn" data-mode="rule" type="button" title="按规则分流">规则</button>
+              <button class="mode-btn" data-mode="global" type="button" title="全部走代理">全局</button>
+              <button class="mode-btn" data-mode="direct" type="button" title="全部直连">直连</button>
+            </span>
           </div>
         </div>
       </div>
@@ -152,9 +156,14 @@
       <article class="card kpi-card">
         <div class="kpi-head">
           <span class="kpi-label">当前出口节点</span>
-          <span class="kpi-hint" id="activeProxyGroupName">🚀 主代理</span>
+          <button class="kpi-hint kpi-link-hint" id="activeProxyGroupName" type="button" title="点击切换到节点面板">🚀 主代理</button>
         </div>
         <div id="currentNode" class="kpi-node" title="--">--</div>
+        <div id="aiGroupStatusRow" class="kpi-ai-row hidden" title="点击查看 AI / Google 策略组">
+          <span class="kpi-ai-tag">AI</span>
+          <span id="aiCurrentNode" class="kpi-ai-node">--</span>
+          <span id="aiCurrentDelay" class="kpi-ai-delay muted">--</span>
+        </div>
         <div class="kpi-foot node-foot">
           <span>延迟 <strong id="currentNodeDelay">--</strong></span>
           <button id="btnTestCurrent" class="btn-link" type="button">立即测速</button>
@@ -295,7 +304,7 @@
                 <th>命中规则</th>
                 <th>下载 / 上传</th>
                 <th>时长</th>
-                <th class="col-action">操作</th>
+                <th class="col-action col-action-wide">操作</th>
               </tr>
             </thead>
             <tbody id="connTableBody">
@@ -336,6 +345,7 @@
 
       <!-- Tab: Nodes -->
       <div id="tab-nodes" class="tab-content">
+        <div id="proxyGroupsBar" class="proxy-groups-bar hidden" role="tablist" aria-label="策略组选择"></div>
         <div class="nodes-toolbar">
           <div class="nodes-toolbar-left">
             <div class="search-field">
@@ -368,7 +378,7 @@
               <div class="subcard-head">
                 <div>
                   <h3>快速添加代理白名单</h3>
-                  <p class="muted">写入 <code id="whitelistScriptName">Script.js</code>，在 Clash Verge 中重载/保存即可生效</p>
+                  <p class="muted">写入 <code id="whitelistScriptName">Script.js</code> 并自动同步热重载 Mihomo 立即生效</p>
                 </div>
               </div>
               <div class="add-rule-form">

@@ -9,6 +9,7 @@ using System.ServiceProcess;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
@@ -20,10 +21,28 @@ public class ClashMonitorServer
     private readonly string _preferredScriptName;
     private readonly Action<string> _logger;
     private readonly int _port;
-    private readonly JavaScriptSerializer _json;
     private readonly object _ruleLock = new object();
+    private readonly object _pipeCacheLock = new object();
+    private string _cachedPipeName;
+    private DateTime _pipeCacheTime = DateTime.MinValue;
     private volatile bool _running;
     private Thread _listenThread;
+
+    [ThreadStatic]
+    private static JavaScriptSerializer _threadJson;
+
+    private static JavaScriptSerializer Json
+    {
+        get
+        {
+            if (_threadJson == null)
+            {
+                _threadJson = new JavaScriptSerializer();
+                _threadJson.MaxJsonLength = 50 * 1024 * 1024;
+            }
+            return _threadJson;
+        }
+    }
 
     private const string FallbackProxyGroup = "🚀 主代理";
 
@@ -56,11 +75,10 @@ public class ClashMonitorServer
         _clashDir = clashDir;
         _preferredScriptName = preferredScriptName ?? "";
         _logger = logger;
-        _json = new JavaScriptSerializer();
-        _json.MaxJsonLength = 50 * 1024 * 1024;
         _listener = new HttpListener();
         _listener.Prefixes.Add(string.Format("http://127.0.0.1:{0}/", port));
         ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+        ServicePointManager.DefaultConnectionLimit = 32;
     }
 
     private void Log(string msg)
@@ -132,8 +150,18 @@ public class ClashMonitorServer
         try { _listener.Close(); } catch { }
     }
 
-    private string FindMihomoPipe()
+    private string FindMihomoPipe(bool forceRefresh)
     {
+        lock (_pipeCacheLock)
+        {
+            if (!forceRefresh && !string.IsNullOrEmpty(_cachedPipeName) &&
+                (DateTime.UtcNow - _pipeCacheTime).TotalSeconds < 15)
+            {
+                return _cachedPipeName;
+            }
+        }
+
+        string discovered = null;
         try
         {
             string[] pipes = Directory.GetFiles(@"\\.\pipe\");
@@ -145,16 +173,38 @@ public class ClashMonitorServer
                 {
                     if (name.IndexOf("production", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        return name;
+                        discovered = name;
+                        break;
                     }
                     fallback = name;
                 }
             }
-            return fallback;
+            if (discovered == null) discovered = fallback;
         }
         catch
         {
-            return null;
+            discovered = null;
+        }
+
+        lock (_pipeCacheLock)
+        {
+            _cachedPipeName = discovered;
+            _pipeCacheTime = DateTime.UtcNow;
+        }
+        return discovered;
+    }
+
+    private string FindMihomoPipe()
+    {
+        return FindMihomoPipe(false);
+    }
+
+    private void InvalidatePipeCache()
+    {
+        lock (_pipeCacheLock)
+        {
+            _cachedPipeName = null;
+            _pipeCacheTime = DateTime.MinValue;
         }
     }
 
@@ -167,12 +217,35 @@ public class ClashMonitorServer
 
     private PipeHttpResponse CallMihomoPipe(string method, string pathAndQuery, byte[] bodyBytes)
     {
-        string pipeName = FindMihomoPipe();
+        string pipeName = FindMihomoPipe(false);
+        if (string.IsNullOrEmpty(pipeName))
+        {
+            pipeName = FindMihomoPipe(true);
+        }
         if (string.IsNullOrEmpty(pipeName))
         {
             throw new Exception("未找到运行中的 Mihomo 命名管道 (verge-mihomo-*)，请确认 Clash Verge 正在运行。");
         }
 
+        try
+        {
+            return CallMihomoPipeInternal(pipeName, method, pathAndQuery, bodyBytes);
+        }
+        catch (Exception)
+        {
+            // Pipe may have restarted with a new name; invalidate and retry once if a different pipe appears
+            InvalidatePipeCache();
+            string refreshed = FindMihomoPipe(true);
+            if (!string.IsNullOrEmpty(refreshed) && !string.Equals(refreshed, pipeName, StringComparison.OrdinalIgnoreCase))
+            {
+                return CallMihomoPipeInternal(refreshed, method, pathAndQuery, bodyBytes);
+            }
+            throw;
+        }
+    }
+
+    private PipeHttpResponse CallMihomoPipeInternal(string pipeName, string method, string pathAndQuery, byte[] bodyBytes)
+    {
         using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
         {
             pipe.Connect(4000);
@@ -195,15 +268,18 @@ public class ClashMonitorServer
             }
             pipe.Flush();
 
-            MemoryStream ms = new MemoryStream();
-            byte[] buf = new byte[8192];
-            int read;
-            while ((read = pipe.Read(buf, 0, buf.Length)) > 0)
+            byte[] raw;
+            using (MemoryStream ms = new MemoryStream())
             {
-                ms.Write(buf, 0, read);
+                byte[] buf = new byte[8192];
+                int read;
+                while ((read = pipe.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, read);
+                }
+                raw = ms.ToArray();
             }
 
-            byte[] raw = ms.ToArray();
             int sepIdx = FindHeaderEnd(raw);
             if (sepIdx < 0)
             {
@@ -275,52 +351,54 @@ public class ClashMonitorServer
 
     private byte[] DecodeChunked(byte[] input)
     {
-        MemoryStream output = new MemoryStream();
-        int pos = 0;
-        while (pos < input.Length)
+        using (MemoryStream output = new MemoryStream())
         {
-            int lineEnd = -1;
-            for (int i = pos; i <= input.Length - 2; i++)
+            int pos = 0;
+            while (pos < input.Length)
             {
-                if (input[i] == 13 && input[i + 1] == 10)
+                int lineEnd = -1;
+                for (int i = pos; i <= input.Length - 2; i++)
                 {
-                    lineEnd = i;
+                    if (input[i] == 13 && input[i + 1] == 10)
+                    {
+                        lineEnd = i;
+                        break;
+                    }
+                }
+                if (lineEnd < 0) break;
+
+                string sizeLine = Encoding.ASCII.GetString(input, pos, lineEnd - pos).Trim();
+                int semi = sizeLine.IndexOf(';');
+                if (semi >= 0) sizeLine = sizeLine.Substring(0, semi).Trim();
+                if (sizeLine.Length == 0)
+                {
+                    pos = lineEnd + 2;
+                    continue;
+                }
+
+                int chunkSize;
+                try
+                {
+                    chunkSize = Convert.ToInt32(sizeLine, 16);
+                }
+                catch
+                {
                     break;
                 }
-            }
-            if (lineEnd < 0) break;
 
-            string sizeLine = Encoding.ASCII.GetString(input, pos, lineEnd - pos).Trim();
-            int semi = sizeLine.IndexOf(';');
-            if (semi >= 0) sizeLine = sizeLine.Substring(0, semi).Trim();
-            if (sizeLine.Length == 0)
-            {
                 pos = lineEnd + 2;
-                continue;
+                if (chunkSize == 0) break;
+                int copyLen = Math.Min(chunkSize, input.Length - pos);
+                output.Write(input, pos, copyLen);
+                pos += copyLen + 2;
             }
-
-            int chunkSize;
-            try
-            {
-                chunkSize = Convert.ToInt32(sizeLine, 16);
-            }
-            catch
-            {
-                break;
-            }
-
-            pos = lineEnd + 2;
-            if (chunkSize == 0) break;
-            int copyLen = Math.Min(chunkSize, input.Length - pos);
-            output.Write(input, pos, copyLen);
-            pos += copyLen + 2;
+            return output.ToArray();
         }
-        return output.ToArray();
     }
 
     private void WriteJson(HttpListenerResponse resp, int statusCode, object payload)
     {
-        string json = _json.Serialize(payload);
+        string json = Json.Serialize(payload);
         byte[] data = Encoding.UTF8.GetBytes(json);
         resp.StatusCode = statusCode;
         resp.ContentType = "application/json; charset=utf-8";
@@ -504,8 +582,10 @@ public class ClashMonitorServer
             sw.Stop();
             info["ok"] = false;
             info["latencyMs"] = sw.ElapsedMilliseconds;
-            HttpWebResponse errResp = wex.Response as HttpWebResponse;
-            info["status"] = errResp != null ? (int)errResp.StatusCode : 0;
+            using (HttpWebResponse errResp = wex.Response as HttpWebResponse)
+            {
+                info["status"] = errResp != null ? (int)errResp.StatusCode : 0;
+            }
             info["error"] = wex.Message;
         }
         catch (Exception ex)
@@ -521,10 +601,15 @@ public class ClashMonitorServer
 
     private Dictionary<string, object> RunSplitProbe()
     {
+        Task<Dictionary<string, object>> tNative = Task.Factory.StartNew(() => HttpProbe("https://myip.ipip.net", true));
+        Task<Dictionary<string, object>> tGoogle = Task.Factory.StartNew(() => HttpProbe("https://www.google.com/generate_204", false));
+        Task<Dictionary<string, object>> tGithub = Task.Factory.StartNew(() => HttpProbe("https://api.github.com/zen", true));
+        Task.WaitAll(new Task[] { tNative, tGoogle, tGithub });
+
         var result = new Dictionary<string, object>();
-        result["nativeIp"] = HttpProbe("https://myip.ipip.net", true);
-        result["google"] = HttpProbe("https://www.google.com/generate_204", false);
-        result["github"] = HttpProbe("https://api.github.com/zen", true);
+        result["nativeIp"] = tNative.Result;
+        result["google"] = tGoogle.Result;
+        result["github"] = tGithub.Result;
         result["checkedAt"] = DateTime.Now.ToString("HH:mm:ss");
         return result;
     }
@@ -629,12 +714,40 @@ public class ClashMonitorServer
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(content)) return map;
 
-        MatchCollection matches = Regex.Matches(content, @"(?m)^\s*(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([""'])([^""'\r\n]+)\2\s*;?");
-        foreach (Match m in matches)
+        // Only match top-level (non-indented) policy constants defined outside functions,
+        // and ignore URLs (e.g. TEST_URL) so local/non-policy vars never leak into rule targets.
+        string[] lines = content.Replace("\r\n", "\n").Split('\n');
+        int braceDepth = 0;
+        foreach (string line in lines)
         {
-            string name = m.Groups[1].Value;
-            string val = m.Groups[3].Value;
-            map[name] = val;
+            string trimmed = line.Trim();
+            if (braceDepth == 0 && line.Length > 0 && !char.IsWhiteSpace(line[0]) &&
+                !trimmed.StartsWith("//") && !trimmed.StartsWith("/*"))
+            {
+                Match m = Regex.Match(line, @"^(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([""'])([^""'\r\n]+)\2\s*;?");
+                if (m.Success)
+                {
+                    string name = m.Groups[1].Value;
+                    string val = m.Groups[3].Value.Trim();
+                    if (!string.IsNullOrEmpty(val) &&
+                        !val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                        !val.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                        !name.EndsWith("_URL", StringComparison.OrdinalIgnoreCase) &&
+                        !name.EndsWith("_RE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        map[name] = val;
+                    }
+                }
+            }
+
+            if (!trimmed.StartsWith("//"))
+            {
+                for (int i = 0; i < line.Length; i++)
+                {
+                    if (line[i] == '{') braceDepth++;
+                    else if (line[i] == '}' && braceDepth > 0) braceDepth--;
+                }
+            }
         }
         return map;
     }
@@ -836,6 +949,37 @@ public class ClashMonitorServer
 
     /* ---------- Mihomo Hot Reload & Connection Reset ---------- */
 
+    private Dictionary<string, string> GetAllSelectorSelections()
+    {
+        var selections = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            PipeHttpResponse resp = CallMihomoPipe("GET", "/proxies", null);
+            if (resp.StatusCode < 200 || resp.StatusCode >= 300) return selections;
+            string json = Encoding.UTF8.GetString(resp.Body);
+            var root = Json.Deserialize<Dictionary<string, object>>(json);
+            if (root == null || !root.ContainsKey("proxies")) return selections;
+            var proxies = root["proxies"] as Dictionary<string, object>;
+            if (proxies == null) return selections;
+
+            foreach (KeyValuePair<string, object> kv in proxies)
+            {
+                var grp = kv.Value as Dictionary<string, object>;
+                if (grp == null) continue;
+                string gType = grp.ContainsKey("type") && grp["type"] != null ? grp["type"].ToString() : "";
+                if (!string.Equals(gType, "Selector", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(kv.Key, "GLOBAL", StringComparison.OrdinalIgnoreCase)) continue;
+                if (grp.ContainsKey("now") && grp["now"] != null)
+                {
+                    string now = grp["now"].ToString();
+                    if (!string.IsNullOrEmpty(now)) selections[kv.Key] = now;
+                }
+            }
+        }
+        catch { }
+        return selections;
+    }
+
     private string GetCurrentProxySelection(string groupName)
     {
         if (string.IsNullOrEmpty(groupName)) groupName = FallbackProxyGroup;
@@ -844,7 +988,7 @@ public class ClashMonitorServer
             PipeHttpResponse resp = CallMihomoPipe("GET", "/proxies", null);
             if (resp.StatusCode < 200 || resp.StatusCode >= 300) return null;
             string json = Encoding.UTF8.GetString(resp.Body);
-            var root = _json.Deserialize<Dictionary<string, object>>(json);
+            var root = Json.Deserialize<Dictionary<string, object>>(json);
             if (root == null || !root.ContainsKey("proxies")) return null;
             var proxies = root["proxies"] as Dictionary<string, object>;
             if (proxies == null || !proxies.ContainsKey(groupName)) return null;
@@ -870,10 +1014,9 @@ public class ClashMonitorServer
                 return false;
             }
 
-            string groupName = string.IsNullOrEmpty(proxyGroupName) ? FallbackProxyGroup : proxyGroupName;
-            string prevSelected = GetCurrentProxySelection(groupName);
+            Dictionary<string, string> prevSelections = GetAllSelectorSelections();
             string yamlText = File.ReadAllText(generatedPath, Encoding.UTF8);
-            string bodyJson = _json.Serialize(new Dictionary<string, object> { { "payload", yamlText } });
+            string bodyJson = Json.Serialize(new Dictionary<string, object> { { "payload", yamlText } });
             byte[] bodyBytes = Encoding.UTF8.GetBytes(bodyJson);
 
             PipeHttpResponse resp = CallMihomoPipe("PUT", "/configs?force=true", bodyBytes);
@@ -883,17 +1026,22 @@ public class ClashMonitorServer
                 return false;
             }
 
-            if (!string.IsNullOrEmpty(prevSelected))
+            if (prevSelections.Count > 0)
             {
-                string afterSelected = GetCurrentProxySelection(groupName);
-                if (!string.Equals(afterSelected, prevSelected, StringComparison.Ordinal))
+                Dictionary<string, string> afterSelections = GetAllSelectorSelections();
+                foreach (KeyValuePair<string, string> kv in prevSelections)
                 {
-                    try
+                    string afterVal;
+                    if (afterSelections.TryGetValue(kv.Key, out afterVal) &&
+                        !string.Equals(afterVal, kv.Value, StringComparison.Ordinal))
                     {
-                        string selBody = _json.Serialize(new Dictionary<string, object> { { "name", prevSelected } });
-                        CallMihomoPipe("PUT", "/proxies/" + Uri.EscapeDataString(groupName), Encoding.UTF8.GetBytes(selBody));
+                        try
+                        {
+                            string selBody = Json.Serialize(new Dictionary<string, object> { { "name", kv.Value } });
+                            CallMihomoPipe("PUT", "/proxies/" + Uri.EscapeDataString(kv.Key), Encoding.UTF8.GetBytes(selBody));
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
             }
 
@@ -918,7 +1066,7 @@ public class ClashMonitorServer
             PipeHttpResponse resp = CallMihomoPipe("GET", "/connections", null);
             if (resp.StatusCode < 200 || resp.StatusCode >= 300) return 0;
             string json = Encoding.UTF8.GetString(resp.Body);
-            var root = _json.Deserialize<Dictionary<string, object>>(json);
+            var root = Json.Deserialize<Dictionary<string, object>>(json);
             if (root == null || !root.ContainsKey("connections")) return 0;
             var conns = root["connections"] as System.Collections.ArrayList;
             if (conns == null) return 0;
@@ -951,7 +1099,7 @@ public class ClashMonitorServer
         return closed;
     }
 
-    private bool SyncAddRuleToGeneratedYaml(string generatedPath, string yamlRuleBody, bool insertBeforeMatchDirect)
+    private bool SyncAddRuleToGeneratedYaml(string generatedPath, string yamlRuleBody, bool hasMonitorAnchor, bool insertBeforeMatchDirect)
     {
         if (!File.Exists(generatedPath)) return false;
 
@@ -971,6 +1119,7 @@ public class ClashMonitorServer
         int rulesHeaderIdx = -1;
         string ruleIndent = "";
         int matchDirectIdx = -1;
+        int privateOrCnRuleIdx = -1;
 
         for (int i = 0; i < lines.Length; i++)
         {
@@ -989,6 +1138,12 @@ public class ClashMonitorServer
                         int dashIdx = lines[i].IndexOf('-');
                         if (dashIdx > 0) ruleIndent = lines[i].Substring(0, dashIdx);
                     }
+                    if (privateOrCnRuleIdx < 0 &&
+                        (string.Equals(trimmed, "- GEOSITE,private,DIRECT", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(trimmed, "- GEOSITE,cn,DIRECT", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        privateOrCnRuleIdx = i;
+                    }
                     if (string.Equals(trimmed, "- MATCH,DIRECT", StringComparison.OrdinalIgnoreCase))
                     {
                         matchDirectIdx = i;
@@ -1003,7 +1158,13 @@ public class ClashMonitorServer
         }
 
         int insertIdx = -1;
-        if (insertBeforeMatchDirect && matchDirectIdx >= 0)
+        if (hasMonitorAnchor)
+        {
+            // Match Section 2 priority in Script.js: right before GEOSITE,private/cn,DIRECT (or top of rules:)
+            if (privateOrCnRuleIdx >= 0) insertIdx = privateOrCnRuleIdx;
+            else if (rulesHeaderIdx >= 0) insertIdx = rulesHeaderIdx + 1;
+        }
+        else if (insertBeforeMatchDirect && matchDirectIdx >= 0)
         {
             insertIdx = matchDirectIdx;
         }
@@ -1107,7 +1268,9 @@ public class ClashMonitorServer
     {
         string host = NormalizeRuleValue("DOMAIN", rawHost);
         bool inProxy = false;
+        bool matchedExplicitDirect = false;
         string matchedRule = "";
+        string matchedTarget = "";
         var removableRules = new List<Dictionary<string, string>>();
         var recentRules = new List<Dictionary<string, string>>();
 
@@ -1120,24 +1283,61 @@ public class ClashMonitorServer
         var parsedRules = ParseScriptRules(content, constants);
         string defaultProxy = GetDefaultProxyGroup(constants);
 
+        // Locate custom monitor rules section line bounds if present
+        int customStartLine = -1;
+        int customEndLine = -1;
+        string[] rawLines = content.Replace("\r\n", "\n").Split('\n');
+        for (int i = 0; i < rawLines.Length; i++)
+        {
+            if (customStartLine < 0 && rawLines[i].IndexOf("监控台自定义规则区", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                customStartLine = i;
+            }
+            if (customEndLine < 0 && rawLines[i].IndexOf("Clash Monitor Rules End", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                customEndLine = i;
+            }
+        }
+
+        var customDomainRules = new List<ParsedScriptRule>();
         var proxyDomainRules = new List<ParsedScriptRule>();
+        bool firstMatchFound = false;
+
         foreach (ParsedScriptRule r in parsedRules)
         {
-            if (IsDirectOrRejectTarget(r.TargetName)) continue;
+            bool isDomainRule = (r.Type == "DOMAIN" || r.Type == "DOMAIN-SUFFIX" || r.Type == "DOMAIN-KEYWORD");
+            bool isDirect = IsDirectOrRejectTarget(r.TargetName);
 
-            if (r.Type == "DOMAIN" || r.Type == "DOMAIN-SUFFIX" || r.Type == "DOMAIN-KEYWORD")
+            if (isDomainRule)
             {
-                proxyDomainRules.Add(r);
+                if (customStartLine >= 0 && customEndLine > customStartLine && r.LineIndex > customStartLine && r.LineIndex < customEndLine)
+                {
+                    customDomainRules.Add(r);
+                }
+                if (!isDirect)
+                {
+                    proxyDomainRules.Add(r);
+                }
             }
 
             if (!string.IsNullOrEmpty(host) && HostMatchesRule(host, r.Type, r.Value))
             {
-                if (!inProxy)
+                if (!firstMatchFound)
                 {
-                    inProxy = true;
+                    firstMatchFound = true;
                     matchedRule = r.Type + "," + r.Value;
+                    matchedTarget = r.TargetName;
+                    if (isDirect)
+                    {
+                        matchedExplicitDirect = true;
+                        inProxy = false;
+                    }
+                    else
+                    {
+                        inProxy = true;
+                    }
                 }
-                if (r.Type == "DOMAIN" || r.Type == "DOMAIN-SUFFIX" || r.Type == "DOMAIN-KEYWORD")
+                if (isDomainRule)
                 {
                     removableRules.Add(new Dictionary<string, string>
                     {
@@ -1149,9 +1349,11 @@ public class ClashMonitorServer
             }
         }
 
-        for (int i = proxyDomainRules.Count - 1; i >= 0 && recentRules.Count < 8; i--)
+        // Prefer showing user-added custom monitor rules first, then fall back to built-in rules
+        List<ParsedScriptRule> recentSource = customDomainRules.Count > 0 ? customDomainRules : proxyDomainRules;
+        for (int i = recentSource.Count - 1; i >= 0 && recentRules.Count < 8; i--)
         {
-            ParsedScriptRule r = proxyDomainRules[i];
+            ParsedScriptRule r = recentSource[i];
             recentRules.Add(new Dictionary<string, string>
             {
                 { "type", r.Type },
@@ -1160,14 +1362,14 @@ public class ClashMonitorServer
             });
         }
 
-        if (!inProxy && !string.IsNullOrEmpty(host))
+        if (!inProxy && !matchedExplicitDirect && !string.IsNullOrEmpty(host))
         {
             try
             {
                 PipeHttpResponse connResp = CallMihomoPipe("GET", "/connections", null);
                 if (connResp.StatusCode >= 200 && connResp.StatusCode < 300)
                 {
-                    var root = _json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(connResp.Body));
+                    var root = Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(connResp.Body));
                     var conns = root != null && root.ContainsKey("connections") ? root["connections"] as System.Collections.ArrayList : null;
                     if (conns != null)
                     {
@@ -1192,6 +1394,7 @@ public class ClashMonitorServer
                                     string r = conn.ContainsKey("rule") && conn["rule"] != null ? conn["rule"].ToString() : "";
                                     string rp = conn.ContainsKey("rulePayload") && conn["rulePayload"] != null ? conn["rulePayload"].ToString() : "";
                                     matchedRule = string.IsNullOrEmpty(rp) ? r : (r + "," + rp);
+                                    matchedTarget = Convert.ToString(chains[chains.Count - 1]);
                                     break;
                                 }
                             }
@@ -1210,10 +1413,13 @@ public class ClashMonitorServer
             { "host", host },
             { "scriptName", string.IsNullOrEmpty(scriptPath) ? "Script.js" : Path.GetFileName(scriptPath) },
             { "inProxy", inProxy },
+            { "matchedExplicitDirect", matchedExplicitDirect },
             { "matchedRule", matchedRule },
+            { "matchedTarget", matchedTarget },
             { "matchedInScript", removableRules.Count > 0 },
             { "removableRules", removableRules },
             { "recentRules", recentRules },
+            { "targets", BuildTargetOptions(constants) },
             { "selectedNode", selectedNode },
             { "pipeConnected", !string.IsNullOrEmpty(FindMihomoPipe()) }
         };
@@ -1305,6 +1511,7 @@ public class ClashMonitorServer
             }
 
             bool isMatchDirectStyle = Regex.IsMatch(content, @"(?m)^[ \t]*[""']MATCH,DIRECT[""']");
+            bool hasMonitorAnchor = Regex.IsMatch(content, @"(?m)^[ \t]*//[ \t]*===[ \t]*Clash Monitor Rules End[ \t]*===");
 
             if (!alreadyInScript)
             {
@@ -1397,7 +1604,7 @@ public class ClashMonitorServer
 
             string effectiveTarget = alreadyInScript ? existingTarget : displayTarget;
             string yamlRuleBody = string.Format("{0},{1},{2}", cleanType, cleanVal, effectiveTarget);
-            bool syncedYaml = SyncAddRuleToGeneratedYaml(generatedPath, yamlRuleBody, isMatchDirectStyle);
+            bool syncedYaml = SyncAddRuleToGeneratedYaml(generatedPath, yamlRuleBody, hasMonitorAnchor, isMatchDirectStyle);
 
             if (autoReload && syncedYaml && (!alreadyInScript || existingTarget.Equals(displayTarget, StringComparison.OrdinalIgnoreCase)))
             {
@@ -1541,13 +1748,28 @@ public class ClashMonitorServer
         }
     }
 
+    private bool IsAllowedCorsOrigin(string origin)
+    {
+        if (string.IsNullOrEmpty(origin)) return false;
+        if (origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) return true;
+        if (origin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)) return true;
+        if (origin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     private void HandleRequest(HttpListenerContext ctx)
     {
         HttpListenerRequest req = ctx.Request;
         HttpListenerResponse resp = ctx.Response;
         resp.Headers["Cache-Control"] = "no-store";
-        resp.Headers["Access-Control-Allow-Origin"] = "*";
-        resp.Headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+
+        string origin = req.Headers["Origin"];
+        if (IsAllowedCorsOrigin(origin))
+        {
+            resp.Headers["Access-Control-Allow-Origin"] = origin;
+            resp.Headers["Vary"] = "Origin";
+        }
+        resp.Headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
         resp.Headers["Access-Control-Allow-Headers"] = "Content-Type";
 
         try
@@ -1573,6 +1795,19 @@ public class ClashMonitorServer
                 return;
             }
 
+            if (rawPath == "/api/reload" && req.HttpMethod == "POST")
+            {
+                string reloadErr;
+                bool ok = HotReloadMihomoFromGeneratedYaml(FallbackProxyGroup, out reloadErr);
+                WriteJson(resp, ok ? 200 : 500, new Dictionary<string, object>
+                {
+                    { "ok", ok },
+                    { "error", reloadErr },
+                    { "message", ok ? "Mihomo 配置已热重载生效。" : ("热重载失败: " + reloadErr) }
+                });
+                return;
+            }
+
             if (rawPath == "/api/whitelist/check")
             {
                 string host = req.QueryString["host"] ?? "";
@@ -1587,7 +1822,7 @@ public class ClashMonitorServer
                 {
                     bodyText = sr.ReadToEnd();
                 }
-                var payload = _json.Deserialize<Dictionary<string, object>>(bodyText);
+                var payload = Json.Deserialize<Dictionary<string, object>>(bodyText);
                 string rType = payload != null && payload.ContainsKey("type") && payload["type"] != null ? payload["type"].ToString() : "DOMAIN-SUFFIX";
                 string rVal = payload != null && payload.ContainsKey("value") && payload["value"] != null ? payload["value"].ToString() : "";
                 string rTarget = payload != null && payload.ContainsKey("target") && payload["target"] != null ? payload["target"].ToString() : "";
@@ -1611,7 +1846,7 @@ public class ClashMonitorServer
                     {
                         bodyText = sr.ReadToEnd();
                     }
-                    var payload = _json.Deserialize<Dictionary<string, object>>(bodyText);
+                    var payload = Json.Deserialize<Dictionary<string, object>>(bodyText);
                     string rType = payload != null && payload.ContainsKey("type") && payload["type"] != null ? payload["type"].ToString() : "DOMAIN-SUFFIX";
                     string rVal = payload != null && payload.ContainsKey("value") && payload["value"] != null ? payload["value"].ToString() : "";
                     string rTarget = payload != null && payload.ContainsKey("target") && payload["target"] != null ? payload["target"].ToString() : "";
@@ -1646,6 +1881,10 @@ public class ClashMonitorServer
             relPath = relPath.Replace('/', Path.DirectorySeparatorChar);
             string fullPath = Path.GetFullPath(Path.Combine(_webRoot, relPath));
             string fullWebRoot = Path.GetFullPath(_webRoot);
+            if (!fullWebRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+            {
+                fullWebRoot += Path.DirectorySeparatorChar;
+            }
             if (!fullPath.StartsWith(fullWebRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
             {
                 WriteJson(resp, 404, new Dictionary<string, object> { { "error", "Not found" } });

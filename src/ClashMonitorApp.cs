@@ -13,12 +13,18 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Clash 实时分流监控台")]
 [assembly: AssemblyDescription("独立运行的 Clash Verge / Mihomo 实时分流监控桌面应用")]
 [assembly: AssemblyProduct("ClashMonitor")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 public static class AppLogger
 {
     private static readonly object _lock = new object();
+    private const long MaxLogBytes = 1024 * 1024; // 1 MB
+
+    public static string LogPath
+    {
+        get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "monitor.log"); }
+    }
 
     public static void Log(string msg)
     {
@@ -26,7 +32,17 @@ public static class AppLogger
         {
             lock (_lock)
             {
-                string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "monitor.log");
+                string logPath = LogPath;
+                if (File.Exists(logPath))
+                {
+                    FileInfo fi = new FileInfo(logPath);
+                    if (fi.Length > MaxLogBytes)
+                    {
+                        string bakPath = logPath + ".old";
+                        if (File.Exists(bakPath)) File.Delete(bakPath);
+                        File.Move(logPath, bakPath);
+                    }
+                }
                 string line = string.Format("[{0}] {1}{2}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), msg, Environment.NewLine);
                 File.AppendAllText(logPath, line, Encoding.UTF8);
             }
@@ -87,6 +103,8 @@ public class TrayAppContext : ApplicationContext
     private readonly string _clashDir;
     private ClashMonitorServer _server;
     private NotifyIcon _trayIcon;
+    private ContextMenuStrip _trayMenu;
+    private Font _boldMenuFont;
     private ToolStripMenuItem _autoStartItem;
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -166,10 +184,11 @@ public class TrayAppContext : ApplicationContext
 
     private void InitTrayIcon()
     {
-        ContextMenuStrip menu = new ContextMenuStrip();
+        _trayMenu = new ContextMenuStrip();
 
         ToolStripMenuItem openItem = new ToolStripMenuItem(string.Format("打开监控台 (127.0.0.1:{0})", _port));
-        openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+        _boldMenuFont = new Font(openItem.Font, FontStyle.Bold);
+        openItem.Font = _boldMenuFont;
         openItem.Click += delegate { OpenDashboard(); };
 
         _autoStartItem = new ToolStripMenuItem("开机自动启动");
@@ -183,24 +202,36 @@ public class TrayAppContext : ApplicationContext
             try { Process.Start("explorer.exe", _baseDir); } catch { }
         };
 
+        ToolStripMenuItem openLogItem = new ToolStripMenuItem("查看运行日志");
+        openLogItem.Click += delegate
+        {
+            try
+            {
+                if (!File.Exists(AppLogger.LogPath)) AppLogger.Log("Log file created.");
+                Process.Start("notepad.exe", AppLogger.LogPath);
+            }
+            catch { }
+        };
+
         ToolStripMenuItem restartItem = new ToolStripMenuItem("重启监控服务");
         restartItem.Click += delegate { RestartServer(); };
 
         ToolStripMenuItem exitItem = new ToolStripMenuItem("退出 Clash 监控");
         exitItem.Click += delegate { ExitApp(); };
 
-        menu.Items.Add(openItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(_autoStartItem);
-        menu.Items.Add(openDirItem);
-        menu.Items.Add(restartItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(exitItem);
+        _trayMenu.Items.Add(openItem);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(_autoStartItem);
+        _trayMenu.Items.Add(openDirItem);
+        _trayMenu.Items.Add(openLogItem);
+        _trayMenu.Items.Add(restartItem);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(exitItem);
 
         _trayIcon = new NotifyIcon();
         _trayIcon.Icon = LoadOrCreateIcon();
         _trayIcon.Text = string.Format("Clash 实时分流监控台 (:{0})", _port);
-        _trayIcon.ContextMenuStrip = menu;
+        _trayIcon.ContextMenuStrip = _trayMenu;
         _trayIcon.Visible = true;
         _trayIcon.DoubleClick += delegate { OpenDashboard(); };
     }
@@ -282,7 +313,17 @@ public class TrayAppContext : ApplicationContext
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
+            Icon ic = _trayIcon.Icon;
             _trayIcon.Dispose();
+            if (ic != null) ic.Dispose();
+        }
+        if (_trayMenu != null)
+        {
+            _trayMenu.Dispose();
+        }
+        if (_boldMenuFont != null)
+        {
+            _boldMenuFont.Dispose();
         }
         AppLogger.Log("Application exited.");
         ExitThread();

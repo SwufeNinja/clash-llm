@@ -147,10 +147,10 @@ function main(config, profileName) {
     }
 
     const INFO_RE = /(剩余流量|套餐到期|过期时间|到期时间|重置时间|距离下次|官网|网址|更新订阅|续费|邀请|通知|客服|流量重置|Traffic|Expire|Reset|Website)/i;
-    const US_RE = /(美国|美西|美东|洛杉矶|圣何塞|硅谷|西雅图|纽约|达拉斯|芝加哥|凤凰城|阿什本|休斯顿|迈阿密|拉斯维加斯|旧金山|盐湖城|夏洛特|斯波坎|檀香山|\bUS\b|\bUSA\b|United States|America|🇺🇲|🇺🇸)/i;
-    const SG_RE = /(新加坡|狮城|\bSG\b|Singapore|🇸🇬)/i;
-    const AI_EXCLUDE_RE = /(香港|\bHK\b|Hong\s*Kong|🇭🇰|中国|大陆|\bCN\b|China|澳门|\bMO\b|Macau|🇲🇴|俄罗斯|\bRU\b|Russia|🇷🇺)/i;
-    const AUTO_SKIP_RE = /(下载专用|仅下载|Download|星链|家宽|住宅|实验节点|(?:^|[\s|丨x×])(?:[5-9]|10)x\b)/i;
+    const US_RE = /(美国|美西|美东|洛杉矶|圣何塞|硅谷|西雅图|纽约|达拉斯|芝加哥|凤凰城|阿什本|休斯顿|迈阿密|拉斯维加斯|旧金山|盐湖城|夏洛特|斯波坎|檀香山|(?:^|[^A-Za-z])(?:US|USA)(?=$|[^A-Za-z])|United\s*States|America|🇺🇲|🇺🇸)/i;
+    const SG_RE = /(新加坡|狮城|(?:^|[^A-Za-z])SG(?=$|[^A-Za-z])|Singapore|🇸🇬)/i;
+    const AI_EXCLUDE_RE = /(香港|(?:^|[^A-Za-z])HK(?=$|[^A-Za-z])|Hong\s*Kong|🇭🇰|中国|大陆|(?:^|[^A-Za-z])CN(?=$|[^A-Za-z])|China|澳门|(?:^|[^A-Za-z])MO(?=$|[^A-Za-z])|Macau|🇲🇴|俄罗斯|(?:^|[^A-Za-z])RU(?=$|[^A-Za-z])|Russia|🇷🇺)/i;
+    const AUTO_SKIP_RE = /(下载专用|仅下载|Download|星链|家宽|住宅|实验节点|(?:^|[\s|丨x×])(?:[5-9]|[1-9]\d)(?:x|倍)(?=$|[\s|丨\])】]))/i;
 
     const TEST_URL = "https://www.gstatic.com/generate_204";
     const US_AUTO_GROUP = "🇺🇸 美国自动";
